@@ -30,6 +30,7 @@ add_library(anland_consumer SHARED
     native_consumer.c
     native_audio.c
     camera_service.c
+    webrtc_tap.c
     ${LIBDISPLAY_DIR}/libdisplay_consumer/display_consumer.c
     ${LIBDISPLAY_DIR}/common/socket_utils.c
 )
@@ -51,6 +52,11 @@ target_link_libraries(anland_consumer
     aaudio
     camera2ndk
     mediandk
+    # The WebRTC tap presents frames through its own EGL context: the display
+    # path never renders, it hands dma-bufs straight to SurfaceFlinger, so there
+    # was no GL context to reuse.
+    EGL
+    GLESv2
 )
 
 if(ANLAND_TRACY)

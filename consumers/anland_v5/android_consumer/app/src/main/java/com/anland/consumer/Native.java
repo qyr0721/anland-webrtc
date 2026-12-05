@@ -117,6 +117,32 @@ public final class Native {
     public synchronized void setAudioLatency(int speakerMs, int micMs) { nativeSetAudioLatency(handle, speakerMs, micMs); }
     public synchronized void setAudioKeepalive(boolean enabled) { nativeSetAudioKeepalive(handle, enabled); }
 
+    // ---- WebRTC capture tap ----
+
+    /**
+     * Point the frame tap at the Surface a WebRTC encoder reads. Frames keep
+     * flowing to the screen untouched; the tap only reads the same buffer
+     * before it goes back to SurfaceFlinger. No-op before {@link #start}, and
+     * harmless afterwards: like the display Surface, the tap is swapped in on
+     * the render thread's next frame.
+     */
+    public synchronized void attachWebRtcSurface(Surface surface, int width, int height, int fps) {
+        nativeWebRtcAttach(handle, surface, width, height, fps);
+    }
+
+    /** Gate capture without detaching, so a viewer leaving costs nothing. */
+    public synchronized void setWebRtcCaptureEnabled(boolean enabled) {
+        nativeWebRtcSetEnabled(handle, enabled);
+    }
+
+    public synchronized void detachWebRtcSurface() { nativeWebRtcDetach(handle); }
+
+    /** {captured, skipped, errors} since the native instance was created. */
+    public synchronized long[] webRtcStats() {
+        long[] stats = nativeWebRtcStats(handle);
+        return stats != null ? stats : new long[]{0, 0, 0};
+    }
+
     // ---- native handle lifecycle + handle-taking entry points ----
 
     private static native long nativeCreate(boolean primary);
@@ -165,4 +191,9 @@ public final class Native {
     private static native void nativeSetMicEnabled(long handle, boolean enabled);
     private static native void nativeSetAudioLatency(long handle, int speakerMs, int micMs);
     private static native void nativeSetAudioKeepalive(long handle, boolean enabled);
+
+    private static native void nativeWebRtcAttach(long handle, Surface surface, int width, int height, int fps);
+    private static native void nativeWebRtcSetEnabled(long handle, boolean enabled);
+    private static native void nativeWebRtcDetach(long handle);
+    private static native long[] nativeWebRtcStats(long handle);
 }

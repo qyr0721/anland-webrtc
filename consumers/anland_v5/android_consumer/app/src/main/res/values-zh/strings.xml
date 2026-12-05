@@ -19,6 +19,20 @@
     <string name="cat_general_subtitle">屏幕方向与设置通知</string>
     <!-- Screen orientation -->
     <string name="section_orientation">屏幕方向</string>
+
+    <!-- WebRTC 串流（局域网观看页） -->
+    <string name="section_webrtc">WebRTC 串流</string>
+    <string name="webrtc_enable">以 WebRTC 方式串流此桌面</string>
+    <string name="webrtc_hint">在本机开一个观看页，用硬件 H.264 编码把桌面推出去；同一网络下的其他设备打开链接即可观看，观看端的触摸、键盘和滚轮会回传到桌面。串流期间请保持该窗口打开；HDR 内容会按 SDR 送出。</string>
+    <string name="webrtc_port">端口</string>
+    <string name="webrtc_bitrate">最大码率（kbit/s）</string>
+    <string name="webrtc_fps">帧率</string>
+    <string name="webrtc_show_urls">显示串流地址</string>
+    <string name="webrtc_reset_token">重置访问令牌</string>
+    <string name="webrtc_links_title">在浏览器中打开以下地址之一</string>
+    <string name="webrtc_link_copied">地址已复制</string>
+    <string name="webrtc_token_reset_done">令牌已重置，旧链接立即失效</string>
+    <string name="webrtc_restart_to_apply">重新打开桌面窗口后生效</string>
     <string name="orientation_label">强制屏幕方向</string>
     <string-array name="orientation_options">
         <item>默认（跟随系统）</item>

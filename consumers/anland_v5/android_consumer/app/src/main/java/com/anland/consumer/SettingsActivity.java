@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 
 import org.json.JSONObject;
+import com.anland.consumer.webrtc.WebRtcConfig;
+import com.anland.consumer.webrtc.WebRtcStreamManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -375,6 +379,7 @@ public class SettingsActivity extends Activity {
         LinearLayout root = newPage(R.string.cat_general_title);
         buildOrientationSection(root);
         buildNotificationSection(root);
+        buildWebRtcSection(root);
         setContent(root);
     }
 
@@ -1006,8 +1011,125 @@ public class SettingsActivity extends Activity {
         new KeyBinding(root, true, R.string.bind_immersive_key_button);
     }
 
-    private void addSectionHeader(LinearLayout root, int titleRes, int topPadding) {
-        TextView header = new TextView(this);
+    /**
+     * WebRTC streaming: the desktop leaves this phone and becomes a page on the
+     * LAN.
+     *
+     * <p>Only settings live here. The switch writes the same key the exporter
+     * reads, so it takes effect on the next display start; an already running
+     * stream is rebuilt in place. Nothing is stored as a finished URL -- the
+     * port and the token are the two inputs, and the link is composed when the
+     * user asks for it, because a phone's addresses change with the network it
+     * is on.</p>
+     */
+    private void buildWebRtcSection(LinearLayout root) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(root, R.string.section_webrtc, dp(24));
+
+        Switch enableSwitch = new Switch(this);
+        enableSwitch.setText(R.string.webrtc_enable);
+        enableSwitch.setTextSize(14);
+        enableSwitch.setChecked(prefs.getBoolean(WebRtcConfig.KEY_ENABLED, false));
+        enableSwitch.setOnCheckedChangeListener((v, checked) -> {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(WebRtcConfig.KEY_ENABLED, checked).apply();
+            // Rebuild now rather than at the next window open: the user just
+            // flipped the switch and expects the port to answer immediately.
+            WebRtcStreamManager.get().restartIfEnabled(this);
+            if (checked && !WebRtcStreamManager.get().isStreaming())
+                Toast.makeText(this, R.string.webrtc_restart_to_apply, Toast.LENGTH_SHORT).show();
+        });
+        root.addView(enableSwitch);
+
+        TextView hint = new TextView(this);
+        hint.setText(R.string.webrtc_hint);
+        hint.setTextSize(12);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, dp(4), 0, dp(8));
+        root.addView(hint);
+
+        addWebRtcNumber(root, R.string.webrtc_port, WebRtcConfig.KEY_PORT,
+                WebRtcConfig.DEFAULT_PORT, 1024, 65535);
+        addWebRtcNumber(root, R.string.webrtc_bitrate, WebRtcConfig.KEY_BITRATE,
+                WebRtcConfig.DEFAULT_BITRATE_KBPS, 500, WebRtcConfig.MAX_BITRATE_KBPS);
+        addWebRtcNumber(root, R.string.webrtc_fps, WebRtcConfig.KEY_FPS,
+                WebRtcConfig.DEFAULT_FPS, 5, 120);
+
+        Button links = new Button(this);
+        links.setText(R.string.webrtc_show_urls);
+        links.setOnClickListener(v -> showWebRtcLinks());
+        root.addView(links, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button resetToken = new Button(this);
+        resetToken.setText(R.string.webrtc_reset_token);
+        resetToken.setOnClickListener(v -> {
+            WebRtcConfig.regenerateToken(this);
+            Toast.makeText(this, R.string.webrtc_token_reset_done, Toast.LENGTH_SHORT).show();
+            WebRtcStreamManager.get().restartIfEnabled(this);
+        });
+        root.addView(resetToken, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /**
+     * A numeric field that commits on focus loss, clamped to its range.
+     *
+     * <p>There is no "apply" button anywhere else in these settings, so there
+     * is none here: the value is persisted when the field is done being edited,
+     * and a refused value is replaced with what is actually stored so the field
+     * never lies about the running configuration.</p>
+     */
+    private void addWebRtcNumber(LinearLayout root, int labelRes, final String key,
+                                 final int fallback, final int min, final int max) {
+        TextView label = new TextView(this);
+        label.setText(labelRes);
+        label.setTextSize(14);
+        label.setPadding(0, dp(8), 0, dp(4));
+        root.addView(label);
+
+        final EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setTextSize(14);
+        field.setText(String.valueOf(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getInt(key, fallback)));
+        field.setOnFocusChangeListener((v, focused) -> {
+            if (focused)
+                return;
+            int value;
+            try {
+                value = Integer.parseInt(field.getText().toString().trim());
+            } catch (NumberFormatException e) {
+                value = fallback;
+            }
+            if (value < min) value = min;
+            if (value > max) value = max;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt(key, value).apply();
+            field.setText(String.valueOf(value));
+            WebRtcStreamManager.get().restartIfEnabled(this);
+        });
+        root.addView(field);
+    }
+
+    private void showWebRtcLinks() {
+        List<String> urls = WebRtcStreamManager.get().urls(this);
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.webrtc_links_title)
+            .setItems(urls.toArray(new String[0]), (dialog, which) -> copyWebRtcLink(urls.get(which)))
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
+    private void copyWebRtcLink(String url) {
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null)
+            return;
+        clipboard.setPrimaryClip(ClipData.newPlainText("Anland WebRTC", url));
+        Toast.makeText(this, R.string.webrtc_link_copied, Toast.LENGTH_SHORT).show();
+    }
+
+    private void addSectionHeader(LinearLayout root, int titleRes, int topPadding) {        TextView header = new TextView(this);
         header.setText(titleRes);
         header.setTextSize(16);
         header.setTypeface(null, Typeface.BOLD);

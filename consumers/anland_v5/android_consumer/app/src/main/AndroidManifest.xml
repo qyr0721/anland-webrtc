@@ -6,6 +6,14 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- WebRTC exporter: the viewer page is served over a LAN socket and the
+         peer connection needs UDP/TCP, so the plain variant needs INTERNET too
+         (the tracy overlay only ever granted it to the profiling build). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- A LAN viewer is discovered by the user typing an address, not by mDNS;
+         no multicast lock and no local-network permission beyond INTERNET. -->
+
     <!-- Capture the device camera(s) to forward to the Linux producer (Camera2 NDK). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

@@ -31,6 +31,7 @@
 #include "protocol.h"
 #include "socket_utils.h"
 #include "tracy_zones.h"
+#include "webrtc_tap.h"
 
 #define TAG "Anland"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -107,6 +108,11 @@ struct consumer_state {
     int buffer_turns;
     bool retained_surface;
     bool active_hdr_enabled; /* render-thread-owned snapshot, never a live toggle */
+
+    /* WebRTC capture tap, created on first attach and never before: a phone
+     * that only mirrors to its own screen must not pay for one. The render
+     * thread feeds it, Java only attaches the destination and the on/off gate. */
+    struct webrtc_tap *tap;
 
     // Latest display refresh rate (milli-Hz) reported from Java. Read on
     // (re)connect to seed the producer; updated live by nativeSetRefreshRate.
@@ -1496,6 +1502,29 @@ static void *render_thread_func(void *arg)
                 break;
             continue;
         }
+        /* The stream has to read the pixels while they are stable, which is
+         * before the buffer goes back to SurfaceFlinger: after the queue the
+         * producer is free to render the next frame into the same buffer.
+         * The wait is therefore on a dup of the render fence -- the original
+         * still goes to the queue, where SurfaceFlinger's own wait is
+         * unchanged. It is bounded because a high-priority producer can be
+         * late; a missed deadline costs one frame of the stream and never a
+         * frame of the screen. */
+        if (s->tap && rendered == 1 && webrtc_tap_enabled(s->tap)) {
+            int cap_fence = rfence >= 0 ? fcntl(rfence, F_DUPFD_CLOEXEC, 0) : -1;
+            if (cap_fence >= 0) {
+                TracyCZoneN(zTap, "webrtc_tap", 1);
+                if (wait_for_render_fd(s, cap_fence, 8))
+                    webrtc_tap_capture(s->tap, anb, s->buffer_turns, completion_ns);
+                else
+                    webrtc_tap_note_skip(s->tap);
+                TracyCZoneEnd(zTap);
+                close(cap_fence);
+            } else {
+                webrtc_tap_note_skip(s->tap);
+            }
+        }
+
         int queue_rc = queue_surface_buffer(s, anb, rfence, idx, completion_ns);
         if (rendered == 0)
             wait_for_render_fd(s, -1, 16);
@@ -1635,6 +1664,12 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
         return;
 
     stop_pipeline(env, s);
+    /* After the render thread joined: destroy() takes the tap lock, which the
+     * render thread only ever holds for the duration of one capture. */
+    if (s->tap) {
+        webrtc_tap_destroy(s->tap);
+        s->tap = NULL;
+    }
     audio_destroy(s->audio);
     if (s->is_primary)
         camera_release_client(s);
@@ -1887,8 +1922,94 @@ Java_com_anland_consumer_Native_nativeStop(
     JNIEnv *env, jclass clazz, jlong handle)
 {
     struct consumer_state *s = STATE(handle);
-    if (s)
-        stop_pipeline(env, s);
+    if (!s)
+        return;
+    /* The tap is left attached and enabled across a stop: it reads its own
+     * capture Surface, not the display's, and capture only ever happens on the
+     * render thread that is about to exit. Reconnecting a window therefore
+     * keeps a viewer's stream alive instead of silently ending it. */
+    stop_pipeline(env, s);
+}
+
+/* ---- WebRTC capture tap ----
+ *
+ * Java owns the destination Surface and the lifetime of whatever reads it; this
+ * side only needs to know where to draw and whether to draw at all. Attach is
+ * deliberately separate from start(): a stream can begin long after the window
+ * is up, and it must be possible to stop one without touching the display
+ * pipeline.
+ */
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeWebRtcAttach(
+    JNIEnv *env, jclass clazz, jlong handle, jobject surface, jint width, jint height,
+    jint fps)
+{
+    struct consumer_state *s = STATE(handle);
+    if (!s || !surface || width <= 0 || height <= 0) {
+        LOGE("webRtcAttach: invalid surface or geometry");
+        return;
+    }
+    if (!s->tap) {
+        s->tap = webrtc_tap_create();
+        if (!s->tap) {
+            LOGE("webRtcAttach: out of memory");
+            return;
+        }
+    }
+    webrtc_tap_set_max_fps(s->tap, (int)fps);
+    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
+    if (!window) {
+        LOGE("webRtcAttach: ANativeWindow_fromSurface failed");
+        return;
+    }
+    /* The tap takes its own reference; ours is only for the call. */
+    webrtc_tap_set_window(s->tap, window, width, height);
+    ANativeWindow_release(window);
+    LOGI("webRtcAttach: %dx%d @%d fps", (int)width, (int)height, (int)fps);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeWebRtcSetEnabled(
+    JNIEnv *env, jclass clazz, jlong handle, jboolean enabled)
+{
+    (void)env; (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (s && s->tap)
+        webrtc_tap_set_enabled(s->tap, enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeWebRtcDetach(
+    JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (!s || !s->tap)
+        return;
+    webrtc_tap_set_enabled(s->tap, false);
+    webrtc_tap_set_window(s->tap, NULL, 0, 0);
+}
+
+/* Capture counters for the exporter's periodic line: what the tap did is the
+ * only honest answer to "is the stream actually moving". */
+JNIEXPORT jlongArray JNICALL
+Java_com_anland_consumer_Native_nativeWebRtcStats(
+    JNIEnv *env, jclass clazz, jlong handle)
+{
+    struct consumer_state *s = STATE(handle);
+    jlong values[3] = { 0, 0, 0 };
+    if (s && s->tap) {
+        uint64_t captured = 0, skipped = 0, errors = 0;
+        webrtc_tap_stats(s->tap, &captured, &skipped, &errors);
+        values[0] = (jlong)captured;
+        values[1] = (jlong)skipped;
+        values[2] = (jlong)errors;
+    }
+    jlongArray out = (*env)->NewLongArray(env, 3);
+    if (out)
+        (*env)->SetLongArrayRegion(env, out, 0, 3, values);
+    return out;
 }
 
 JNIEXPORT jlong JNICALL

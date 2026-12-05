@@ -111,4 +111,12 @@ android {
 dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+
+    // WebRTC for the display exporter: encoding, RTP/RTCP, ICE and DTLS. Kept
+    // as a prebuilt AAR rather than vendored sources -- this is the part of the
+    // stream that must be exactly what browsers expect, and the phone only has
+    // to be the sender. Chosen over Google's 1.0.32006 AAR because this build
+    // targets a current NDK and ships 16 KB page-aligned libraries, which
+    // targetSdk 36 devices require.
+    implementation 'io.github.webrtc-sdk:android:125.6422.07'
 }

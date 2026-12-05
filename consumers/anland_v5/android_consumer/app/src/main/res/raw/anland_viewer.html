@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Anland 串流</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0b0d; color: #e7e7ea;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain;
+    background: #000; touch-action: none; outline: none; }
+  #gate { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; background: radial-gradient(circle at 50% 35%, #1d2433, #0b0b0d 70%);
+    text-align: center; padding: 24px; box-sizing: border-box; }
+  #gate h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  #gate p { margin: 0; color: #9aa0ad; max-width: 420px; }
+  #gate small { color: #6d7380; }
+  button { font: inherit; border-radius: 10px; border: 1px solid #2f3745; background: #1a2029;
+    color: #e7e7ea; padding: 9px 16px; cursor: pointer; }
+  button:hover { background: #212936; }
+  button.primary { background: #3b6cf6; border-color: #3b6cf6; color: #fff; font-weight: 600; padding: 11px 22px; }
+  button.primary:hover { background: #2f5ce0; }
+  #hud { position: fixed; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px;
+    align-items: center; justify-content: space-between; opacity: .0; transition: opacity .2s;
+    pointer-events: none; }
+  #hud.show { opacity: 1; pointer-events: auto; }
+  #stat { background: rgba(12,14,18,.78); border: 1px solid #262d3a; border-radius: 8px;
+    padding: 5px 9px; font-variant-numeric: tabular-nums; color: #9fe3b0; font-size: 12.5px; }
+  #tools { display: flex; gap: 6px; }
+  #keys { position: fixed; bottom: 0; left: 0; right: 0; display: none; padding: 10px;
+    background: rgba(12,14,18,.94); border-top: 1px solid #262d3a; gap: 8px; }
+  #keys.show { display: flex; }
+  #keys input { flex: 1; font: inherit; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid #2f3745; background: #12161d; color: #e7e7ea; }
+  .err { color: #ff8888; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" autoplay playsinline muted tabindex="0"></video>
+</div>
+
+<div id="gate">
+  <h1>Anland 桌面串流</h1>
+  <p>画面来自手机上的 Linux 桌面，编码走硬件 H.264，由本机浏览器实时解码显示。输入会回传到桌面。</p>
+  <button class="primary" id="connect">连接</button>
+  <small id="gateMsg"></small>
+</div>
+
+<div id="hud">
+  <div id="stat">等待连接</div>
+  <div id="tools">
+    <button id="kbd" title="文字输入">键盘</button>
+    <button id="full" title="全屏">全屏</button>
+  </div>
+</div>
+
+<div id="keys">
+  <input id="textbox" type="text" placeholder="输入后回车发送到桌面（适合中文）" autocomplete="off">
+  <button id="send">发送</button>
+</div>
+
+<script>
+"use strict";
+
+var token = new URLSearchParams(location.search).get("token") || "";
+var video = document.getElementById("video");
+var gate = document.getElementById("gate");
+var gateMsg = document.getElementById("gateMsg");
+var hud = document.getElementById("hud");
+var statEl = document.getElementById("stat");
+var pc = null, dc = null, statsTimer = null;
+
+/* Browser code -> Linux evdev keycode. The producer feeds these to libinput,
+ * which adds 8 and hands them to xkb, so this is the space the on-device
+ * keyboard path already uses; the browser's own keyCode is a different,
+ * deprecated numbering and is not used anywhere. */
+var CODE_TO_EVDEV = {
+  Escape:1, Digit1:2, Digit2:3, Digit3:4, Digit4:5, Digit5:6, Digit6:7, Digit7:8,
+  Digit8:9, Digit9:10, Digit0:11, Minus:12, Equal:13, Backspace:14, Tab:15,
+  KeyQ:16, KeyW:17, KeyE:18, KeyR:19, KeyT:20, KeyY:21, KeyU:22, KeyI:23, KeyO:24,
+  KeyP:25, BracketLeft:26, BracketRight:27, Enter:28, ControlLeft:29,
+  KeyA:30, KeyS:31, KeyD:32, KeyF:33, KeyG:34, KeyH:35, KeyJ:36, KeyK:37, KeyL:38,
+  Semicolon:39, Quote:40, Backquote:41, ShiftLeft:42, Backslash:43,
+  KeyZ:44, KeyX:45, KeyC:46, KeyV:47, KeyB:48, KeyN:49, KeyM:50,
+  Comma:51, Period:52, Slash:53, ShiftRight:54, NumpadMultiply:55, AltLeft:56,
+  Space:57, CapsLock:58,
+  F1:59, F2:60, F3:61, F4:62, F5:63, F6:64, F7:65, F8:66, F9:67, F10:68,
+  NumLock:69, ScrollLock:70, Numpad7:71, Numpad8:72, Numpad9:73, NumpadSubtract:74,
+  Numpad4:75, Numpad5:76, Numpad6:77, NumpadAdd:78, Numpad1:79, Numpad2:80,
+  Numpad3:81, Numpad0:82, NumpadDecimal:83, IntlBackslash:86, F11:87, F12:88,
+  NumpadEnter:96, NumpadDivide:98, PrintScreen:99, Home:102, ArrowUp:103,
+  PageUp:104, ArrowLeft:105, ArrowRight:106, End:107, ArrowDown:108,
+  PageDown:109, Insert:110, Delete:111, Pause:119, MetaLeft:125, MetaRight:126,
+  ContextMenu:127
+};
+
+function send(obj) {
+  if (dc && dc.readyState === "open")
+    dc.send(JSON.stringify(obj));
+}
+
+function setMsg(text, isError) {
+  gateMsg.textContent = text || "";
+  gateMsg.className = isError ? "err" : "";
+}
+
+/* One H.264 offer/answer round trip.
+ *
+ * The offer is not trickled: this endpoint answers a complete offer and never
+ * gets a second chance to send candidates, so gathering is waited out first.
+ * On a LAN that is host candidates only, which arrive within a round trip. */
+function waitIceGathering(connection) {
+  return new Promise(function (resolve) {
+    if (connection.iceGatheringState === "complete") return resolve();
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      connection.removeEventListener("icegatheringstatechange", check);
+      resolve();
+    };
+    var check = function () {
+      if (connection.iceGatheringState === "complete") finish();
+    };
+    connection.addEventListener("icegatheringstatechange", check);
+    setTimeout(finish, 4000);
+  });
+}
+
+/* Prefer H.264 inside the browser's own codec list. libwebrtc on the phone then
+ * has a hardware encoder for the answer, instead of a software VP8 encode that
+ * would eat the CPU the desktop needs. */
+function preferH264(transceiver) {
+  try {
+    var caps = RTCRtpReceiver.getCapabilities("video");
+    if (!caps) return;
+    var h264 = caps.codecs.filter(function (c) {
+      return /H264/i.test(c.mimeType);
+    });
+    if (h264.length) transceiver.setCodecPreferences(h264.concat(caps.codecs.filter(function (c) {
+      return h264.indexOf(c) < 0;
+    })));
+  } catch (e) { /* older browsers: leave the default order */ }
+}
+
+async function connect() {
+  setMsg("正在协商…");
+  var cfg = { iceServers: [], bundlePolicy: "max-bundle" };
+  var connection = new RTCPeerConnection(cfg);
+  pc = connection;
+
+  var transceiver = connection.addTransceiver("video", { direction: "recvonly" });
+  preferH264(transceiver);
+  dc = connection.createDataChannel("anland-input", { ordered: true });
+
+  connection.ontrack = function (event) {
+    video.srcObject = event.streams[0] || new MediaStream([event.track]);
+    video.play().catch(function () {});
+  };
+  connection.onconnectionstatechange = function () {
+    var state = connection.connectionState;
+    if (state === "connected") {
+      gate.style.display = "none";
+      hud.classList.add("show");
+      startStats();
+    } else if (state === "failed" || state === "disconnected" || state === "closed") {
+      stopStats();
+      hud.classList.remove("show");
+      gate.style.display = "flex";
+      setMsg(state === "failed" ? "连接失败：检查手机与本机是否在同一网络" : "已断开", state === "failed");
+    }
+  };
+
+  var offer = await connection.createOffer();
+  await connection.setLocalDescription(offer);
+  await waitIceGathering(connection);
+
+  var response;
+  try {
+    response = await fetch("/api/offer?token=" + encodeURIComponent(token), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: connection.localDescription.type,
+        sdp: connection.localDescription.sdp
+      })
+    });
+  } catch (e) {
+    setMsg("无法连接手机：确认串流已开启", true);
+    return;
+  }
+  if (!response.ok) {
+    setMsg(response.status === 403 ? "令牌无效：请重新复制串流地址" : "手机拒绝了这次请求", true);
+    return;
+  }
+  var answer = await response.json();
+  await connection.setRemoteDescription(answer);
+
+  dc.onopen = function () { setMsg(""); };
+}
+
+function startStats() {
+  stopStats();
+  statsTimer = setInterval(async function () {
+    if (!pc || !pc.getStats) return;
+    var report = await pc.getStats();
+    var text = "";
+    report.forEach(function (s) {
+      /* Resolution and frame rate are what the phone actually managed to
+       * encode; bytesReceived is cumulative, so it is not shown as a rate. */
+      if (s.type === "inbound-rtp" && s.kind === "video") {
+        var fps = s.framesPerSecond ? Math.round(s.framesPerSecond) : 0;
+        text = (s.frameWidth || 0) + "×" + (s.frameHeight || 0) + "  " + fps + " fps";
+      }
+    });
+    if (text) statEl.textContent = text;
+  }, 1000);
+}
+
+function stopStats() {
+  if (statsTimer) clearInterval(statsTimer);
+  statsTimer = null;
+}
+
+/* Pointer coordinates are normalised against the *video*, not the window: the
+ * letterboxing around an object-fit: contain video is not part of the desktop,
+ * and sending a click there would land outside the screen. */
+function normalise(event) {
+  var box = video.getBoundingClientRect();
+  var vw = video.videoWidth || box.width, vh = video.videoHeight || box.height;
+  var scale = Math.min(box.width / vw, box.height / vh);
+  var dw = vw * scale, dh = vh * scale;
+  var left = box.left + (box.width - dw) / 2;
+  var top = box.top + (box.height - dh) / 2;
+  return {
+    x: Math.min(1, Math.max(0, (event.clientX - left) / dw)),
+    y: Math.min(1, Math.max(0, (event.clientY - top) / dh))
+  };
+}
+
+var activePointers = {};
+
+video.addEventListener("pointerdown", function (event) {
+  video.focus();
+  if (event.button === 2) {                 /* right click: BTN_RIGHT */
+    send({ t: "btn", b: 0x111, p: 1 });
+    return;
+  }
+  if (event.button === 1) {                 /* middle click: BTN_MIDDLE */
+    send({ t: "btn", b: 0x112, p: 1 });
+    return;
+  }
+  video.setPointerCapture(event.pointerId);
+  activePointers[event.pointerId] = true;
+  var p = normalise(event);
+  send({ t: "touch", a: 0, id: event.pointerId & 7, x: p.x, y: p.y });
+}, { passive: true });
+
+video.addEventListener("pointermove", function (event) {
+  if (!activePointers[event.pointerId]) return;
+  var p = normalise(event);
+  /* Coalesced events matter at 60-120 Hz pointers: the desktop gets one
+   * motion sample per hardware sample instead of one per animation frame. */
+  var samples = event.getCoalescedEvents ? event.getCoalescedEvents() : [];
+  if (!samples.length) samples = [event];
+  for (var i = 0; i < samples.length; i++) {
+    var q = normalise(samples[i]);
+    send({ t: "touch", a: 2, id: event.pointerId & 7, x: q.x, y: q.y });
+  }
+}, { passive: true });
+
+function releasePointer(event) {
+  /* Buttons never enter activePointers (they are not a drag), so their release
+   * has to be handled before the drag check or a right-drag would stay pressed
+   * on the desktop forever. */
+  if (event.button === 2) { send({ t: "btn", b: 0x111, p: 0 }); return; }
+  if (event.button === 1) { send({ t: "btn", b: 0x112, p: 0 }); return; }
+  if (!activePointers[event.pointerId]) return;
+  delete activePointers[event.pointerId];
+  var p = normalise(event);
+  send({ t: "touch", a: 1, id: event.pointerId & 7, x: p.x, y: p.y });
+}
+video.addEventListener("pointerup", releasePointer, { passive: true });
+video.addEventListener("pointercancel", releasePointer, { passive: true });
+video.addEventListener("contextmenu", function (event) { event.preventDefault(); });
+
+video.addEventListener("wheel", function (event) {
+  event.preventDefault();
+  send({ t: "wheel", dy: Math.sign(event.deltaY), dx: Math.sign(event.deltaX) });
+}, { passive: false });
+
+/* Hardware keyboard. Text-producing keys are not sent as keycodes: composition
+ * (Chinese, dead keys, emoji) only survives as committed text, so printable
+ * input rides the text channel and everything else rides evdev codes. */
+window.addEventListener("keydown", function (event) {
+  if (gate.style.display !== "none") return;
+  if (document.activeElement === textbox) return;
+  var code = CODE_TO_EVDEV[event.code];
+  if (code) {
+    send({ t: "key", a: 0, k: code });
+    event.preventDefault();
+  }
+}, { passive: false });
+
+window.addEventListener("keyup", function (event) {
+  if (document.activeElement === textbox) return;
+  var code = CODE_TO_EVDEV[event.code];
+  if (code) {
+    send({ t: "key", a: 1, k: code });
+    event.preventDefault();
+  }
+}, { passive: false });
+
+var textbox = document.getElementById("textbox");
+var keysBar = document.getElementById("keys");
+
+document.getElementById("send").addEventListener("click", function () {
+  if (textbox.value) {
+    send({ t: "text", s: textbox.value });
+    textbox.value = "";
+  }
+  textbox.focus();
+});
+
+textbox.addEventListener("keydown", function (event) {
+  /* Enter inside the box commits the text instead of also sending a Return
+   * keycode -- otherwise every Chinese word would be followed by a newline. */
+  if (event.key === "Enter") {
+    event.preventDefault();
+    document.getElementById("send").click();
+  }
+  event.stopPropagation();
+});
+
+document.getElementById("kbd").addEventListener("click", function () {
+  keysBar.classList.toggle("show");
+  if (keysBar.classList.contains("show")) textbox.focus();
+});
+
+document.getElementById("full").addEventListener("click", function () {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(function () {});
+});
+
+document.getElementById("connect").addEventListener("click", connect);
+
+/* Reconnect by itself when the page is reloaded with a live session: this is a
+ * viewer, not an editor, so asking for a click only gets in the way. */
+if (token) setTimeout(connect, 250);
+</script>
+</body>
+</html>

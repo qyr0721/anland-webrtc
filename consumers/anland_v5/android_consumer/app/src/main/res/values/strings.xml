@@ -22,6 +22,20 @@
 
     <!-- Screen orientation -->
     <string name="section_orientation">Screen Orientation</string>
+
+    <!-- WebRTC streaming (viewer page on the LAN) -->
+    <string name="section_webrtc">WebRTC Streaming</string>
+    <string name="webrtc_enable">Stream this desktop over WebRTC</string>
+    <string name="webrtc_hint">Serves a viewer page on this phone and encodes the desktop with the hardware H.264 encoder. Open the link from another device on the same network. Viewer input (touch, keyboard, wheel) is sent back to the desktop. Keep this window open while streaming; HDR content is streamed as SDR.</string>
+    <string name="webrtc_port">Port</string>
+    <string name="webrtc_bitrate">Maximum bitrate (kbit/s)</string>
+    <string name="webrtc_fps">Frame rate</string>
+    <string name="webrtc_show_urls">Show stream links</string>
+    <string name="webrtc_reset_token">Reset access token</string>
+    <string name="webrtc_links_title">Open one of these in a browser</string>
+    <string name="webrtc_link_copied">Link copied</string>
+    <string name="webrtc_token_reset_done">Token reset — existing links stopped working</string>
+    <string name="webrtc_restart_to_apply">Reopen the desktop window for the change to take effect</string>
     <string name="orientation_label">Force screen orientation</string>
     <string-array name="orientation_options">
         <item>Default (system)</item>

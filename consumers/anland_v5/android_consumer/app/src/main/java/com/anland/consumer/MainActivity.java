@@ -45,6 +45,7 @@ import android.util.DisplayMetrics;   // ADDED
 
 import com.anland.consumer.hud.HudOverlayView;
 import com.anland.consumer.hud.ProjectionAction;
+import com.anland.consumer.webrtc.WebRtcStreamManager;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -851,6 +852,12 @@ public class MainActivity extends Activity
         if (display != null)
             mNative.setRefreshRate(projecting() ? projection.outputRefreshRate() : display.getRefreshRate());
         mNative.start(surface, clipboard, this, bufferTurns, surface == extendedDesktopSurface);
+        // A reconnect is a new Surface and possibly a new geometry: the stream,
+        // if one is running, follows it instead of being torn down and rebuilt.
+        // A negative turn count means the display path applies no transform, so
+        // the stream must not invent one either.
+        WebRtcStreamManager.get().onDisplayStarted(this, mNative, width, height,
+                bufferTurns < 0 ? 0 : bufferTurns & 3);
         connectedW = width;
         connectedH = height;
         lastReconnectTimeMs = SystemClock.uptimeMillis();
@@ -2506,6 +2513,7 @@ public class MainActivity extends Activity
             extendedDisplays = null;
         }
         if (mNative != null) {
+            WebRtcStreamManager.get().onDisplayStopped(mNative);
             mNative.destroy();
             mNative = null;
         }
