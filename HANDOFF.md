@@ -337,6 +337,23 @@ $SDK/build-tools/36.0.0/aapt2.exe dump permissions $APK | grep -E "INTERNET|NETW
 SetEnabled/Stats` 与 `webrtc_tap_*` 共 12 个符号；观看页被打包成混淆名 `res/mz.html`
 （14KB，AGP 8 的 release 资源路径缩短）；`INTERNET`、`ACCESS_NETWORK_STATE` 在列。
 
+### 6.5 装到设备
+
+`assemblePlainRelease` 产出的是**未签名**包，直接 `adb install` 会被拒。用一次性测试密钥签名：
+
+```bash
+keytool -genkeypair -keystore test.jks -alias anland -keyalg RSA -keysize 2048 \
+  -validity 10000 -storepass anlandtest -keypass anlandtest -dname "CN=Anland Test"
+apksigner sign --ks test.jks --ks-pass pass:anlandtest --key-pass pass:anlandtest \
+  --out signed.apk app-plain-release-unsigned.apk
+adb install -r signed.apk
+```
+
+注意：这是**自签名测试证书**，与设备上已装的官方 anland（不同签名）不能互相覆盖，
+先 `adb uninstall com.anland.consumer` 再装。正式发布要换回上游的签名配置。
+本次签好的包在交付目录 `anland-webrtc-arm64-signed.apk`（证书指纹 SHA-256
+`4bfeaedd…6fa1057d8`，不进仓库）。
+
 ---
 
 ## 7. 运行与调试
