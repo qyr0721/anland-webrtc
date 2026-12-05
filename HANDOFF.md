@@ -53,10 +53,17 @@ JNI 签名与 NDK 头文件两处（§5.2 有预案）。
 
 ## 2. 本仓库是什么
 
+- 仓库：`https://github.com/qyr0721/anland-webrtc`（**私有**，分支 `main`）
 - 基座：`https://github.com/SuperTurtleDev/anland`，GPL-3.0，**基线 commit `457a396`**
   （`Merge pull request #151 from Goldzxcbug/Gold`）。
-- 提交历史：`457a396`（上游，完整历史都在）→ `feat(consumer): 把画面以 WebRTC 串流输出`。
-- 也就是说：**`git diff 457a396 HEAD` 就是全部改动**，可以随时 rebase 到上游新版本。
+- 提交历史：`457a396`（上游，完整历史都在）→ `feat(consumer): 把画面以 WebRTC 串流输出`
+  → `docs: 交接文档…`。
+- 也就是说：**`git diff 457a396 HEAD` 就是全部改动**（28 个文件），可以随时 rebase 到上游新版本。
+
+```bash
+git clone https://github.com/qyr0721/anland-webrtc.git    # 私有仓库，需要 qyr0721 的凭据
+git diff --stat 457a396 HEAD
+```
 
 ```
 HANDOFF.md                 ← 本文件
