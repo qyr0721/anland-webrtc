@@ -1,3 +1,10 @@
 # 补丁按二进制处理：避免 Windows 上 core.autocrlf 把 .patch 的 LF 改成 CRLF，
 # 否则 git apply 会报大量 "trailing whitespace" 并把 CR 带进源码。
 *.patch -text
+
+# 脚本必须在检出后保持 LF：CRLF 的 shell 脚本在 Git Bash / Linux 上会直接报
+# "bad interpreter: /bin/sh^M" 或 "syntax error near unexpected token"，
+# 而且报错不指向真因（和 §6.3 那几个坑同一类问题）。
+*.sh text eol=lf
+*.py text eol=lf
+gradlew text eol=lf
