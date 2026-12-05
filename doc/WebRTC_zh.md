@@ -176,8 +176,9 @@ cd consumers/anland_v5/android_consumer
   当编码器吃不下（码率过高、分辨率过高、软件编码）时，交换会被节流，进而让渲染线程
   等待。tap 里有一道帧率闸门（`webrtc_tap_set_max_fps`，取设置里的帧率），保证不会
   把 120Hz 面板的每一帧都塞进队列；真机上仍掉帧时，先降帧率、再降码率。
-- **未在真机验证**：本改动只做了静态核对（libwebrtc 125 的 API 签名逐个对照 AAR 内
-  `classes.jar`），没有在设备上编译运行过。首次上机请先看
+- **已编译通过，未上真机**：`gradle :app:assemblePlainRelease` 实测成功，产出
+  `app-plain-release-unsigned.apk`（6.4MB，arm64-v8a）。但没有在设备上跑过，
+  第一次上机请先看
   `logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandRtcInput`。
 
 ## 7. 调试

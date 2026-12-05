@@ -1,65 +1,3 @@
-From 9f7f42942f6926721df37df08f3d73cc3d871702 Mon Sep 17 00:00:00 2001
-From: qyr0721 <qyr0721@users.noreply.github.com>
-Date: Sun, 6 Dec 2026 01:04:09 +0800
-Subject: [PATCH] =?UTF-8?q?feat(consumer):=20=E6=8A=8A=E7=94=BB=E9=9D=A2?=
- =?UTF-8?q?=E4=BB=A5=20WebRTC=20=E4=B8=B2=E6=B5=81=E8=BE=93=E5=87=BA?=
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-在 anland 5.x 的 Android 消费者里增加一条不破坏原有零拷贝路径的串流出口：
-
-- 原生层：新增 jni/webrtc_tap.{c,h}，在 queueBuffer 之前 dup 一份 render fence
-  并在渲染线程有界等待（8ms），把同一块 dma-buf 作为 EGLImage 导入后 blit 到
-  WebRTC 侧的 SurfaceTexture；旋转按 buffer_turns 在着色器里做四分之一转，捕获面
-  在奇数次旋转时交换尺寸；带帧率闸门，避免高刷面板把编码器队列塞满反压渲染线程。
-- Java 层：新增 com.anland.consumer.webrtc（WebRtcConfig / DisplayCapturer /
-  WebRtcExporter / SignalingServer / RemoteInput / WebRtcStreamManager），
-  PeerConnection 生命周期与连接态驱动 tap 开关，极简 HTTP 信令 + 令牌鉴权，
-  DataChannel 回传触摸/按键/滚轮/文本到既有 push_input_event。
-- 观看端：res/raw/anland_viewer.html，无外部依赖，H.264 优先，坐标归一化，
-  指针锁与 evdev 键盘映射，inbound-rtp 统计。
-- 设置页新增「WebRTC 串流」区块（开关/端口/码率/帧率/地址/令牌重置），清单补
-  INTERNET 与 ACCESS_NETWORK_STATE，构建引入 webrtc-sdk 125.6422.07。
-- 文档：doc/WebRTC_zh.md。
-
-参考形态来自 DroidVM（其端点由 crosvm --webrtc-server 提供，Android 端只展示链接），
-anland 的挂载点必须自己找，见文档第 1 节。
-
-未在真机编译运行，仅做静态核对：Java 经 javalang 解析，libwebrtc 125 的 API 签名
-逐个对照 AAR 内 classes.jar 校验。
----
- .../android_consumer/app/build.gradle         |   8 +
- .../app/src/main/AndroidManifest.xml          |   8 +
- .../com/anland/consumer/MainActivity.java     |   8 +
- .../main/java/com/anland/consumer/Native.java |  31 +
- .../com/anland/consumer/SettingsActivity.java | 126 +++-
- .../consumer/webrtc/DisplayCapturer.java      | 122 ++++
- .../anland/consumer/webrtc/RemoteInput.java   | 188 ++++++
- .../consumer/webrtc/SignalingServer.java      | 329 ++++++++++
- .../anland/consumer/webrtc/WebRtcConfig.java  |  96 +++
- .../consumer/webrtc/WebRtcExporter.java       | 534 ++++++++++++++++
- .../consumer/webrtc/WebRtcStreamManager.java  | 145 +++++
- .../app/src/main/jni/CMakeLists.txt           |   6 +
- .../app/src/main/jni/native_consumer.c        | 125 +++-
- .../app/src/main/jni/webrtc_tap.c             | 570 ++++++++++++++++++
- .../app/src/main/jni/webrtc_tap.h             |  87 +++
- .../app/src/main/res/raw/anland_viewer.html   | 355 +++++++++++
- .../app/src/main/res/values-zh/strings.xml    |  14 +
- .../app/src/main/res/values/strings.xml       |  14 +
- doc/WebRTC_zh.md                              | 193 ++++++
- 19 files changed, 2955 insertions(+), 4 deletions(-)
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/DisplayCapturer.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/RemoteInput.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/SignalingServer.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcConfig.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcExporter.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcStreamManager.java
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/jni/webrtc_tap.c
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/jni/webrtc_tap.h
- create mode 100644 consumers/anland_v5/android_consumer/app/src/main/res/raw/anland_viewer.html
- create mode 100644 doc/WebRTC_zh.md
-
 diff --git a/consumers/anland_v5/android_consumer/app/build.gradle b/consumers/anland_v5/android_consumer/app/build.gradle
 index 4203dd9..e5320cc 100644
 --- a/consumers/anland_v5/android_consumer/app/build.gradle
@@ -1088,10 +1026,10 @@ index 0000000..d2a4c3f
 +}
 diff --git a/consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcExporter.java b/consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcExporter.java
 new file mode 100644
-index 0000000..40be5a4
+index 0000000..fd48629
 --- /dev/null
 +++ b/consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/webrtc/WebRtcExporter.java
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,535 @@
 +package com.anland.consumer.webrtc;
 +
 +import android.content.Context;
@@ -1416,10 +1354,11 @@ index 0000000..40be5a4
 +    private SessionDescription awaitSdp(PeerConnection connection, SessionDescription remote,
 +                                        SessionDescription local) throws Exception {
 +        SdpStep step = new SdpStep();
++        // libwebrtc's parameter order is (observer, sdp), not (sdp, observer).
 +        if (remote != null)
-+            connection.setRemoteDescription(remote, step);
++            connection.setRemoteDescription(step, remote);
 +        else if (local != null)
-+            connection.setLocalDescription(local, step);
++            connection.setLocalDescription(step, local);
 +        else
 +            connection.createAnswer(step, new MediaConstraints());
 +        step.await();
@@ -1436,10 +1375,10 @@ index 0000000..40be5a4
 +            // The list is normally already populated by the answer; it is only
 +            // absent when the remote side did not declare an encoding, and an
 +            // empty list would make setParameters() a no-op.
-+            if (parameters.encodings == null || parameters.encodings.isEmpty()) {
-+                parameters.encodings = new ArrayList<>();
++            // `encodings` is final in org.webrtc.RtpParameters: fill it in
++            // place instead of assigning a new list.
++            if (parameters.encodings.isEmpty())
 +                parameters.encodings.add(new RtpParameters.Encoding(null, true, null));
-+            }
 +            RtpParameters.Encoding encoding = parameters.encodings.get(0);
 +            encoding.maxBitrateBps = bitrateKbps * 1000;
 +            encoding.maxFramerate = fps;
@@ -1967,10 +1906,10 @@ index 6478e4d..e21c338 100644
  JNIEXPORT jlong JNICALL
 diff --git a/consumers/anland_v5/android_consumer/app/src/main/jni/webrtc_tap.c b/consumers/anland_v5/android_consumer/app/src/main/jni/webrtc_tap.c
 new file mode 100644
-index 0000000..c0d6c72
+index 0000000..d4c623a
 --- /dev/null
 +++ b/consumers/anland_v5/android_consumer/app/src/main/jni/webrtc_tap.c
-@@ -0,0 +1,570 @@
+@@ -0,0 +1,573 @@
 +#define _GNU_SOURCE
 +#include "webrtc_tap.h"
 +
@@ -2357,7 +2296,10 @@ index 0000000..c0d6c72
 +        tap->pending_window = NULL;
 +    }
 +    if (window) {
-+        tap->pending_window = ANativeWindow_acquire(window);
++        /* ANativeWindow_acquire() returns void: take the reference, then keep
++         * the pointer ourselves. The caller's reference stays theirs. */
++        ANativeWindow_acquire(window);
++        tap->pending_window = window;
 +        tap->pending_width = width;
 +        tap->pending_height = height;
 +    }
@@ -3244,6 +3186,3 @@ index 0000000..7ec9765
 +- `AnlandRtcSignal`：端口监听、请求失败
 +- 浏览器侧：DevTools 看 `inbound-rtp` 的 `framesPerSecond` / `frameWidth`；画面卡但
 +  计数在涨，说明是编码/码率问题而不是捕获问题。
--- 
-2.55.0.windows.3
-

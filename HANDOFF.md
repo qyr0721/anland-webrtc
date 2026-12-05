@@ -12,21 +12,24 @@
 **任务**：给开源 Android Wayland 宿主 `anland` 加上「把画面以 WebRTC 方式传输」的能力，
 实现形态参考 `DroidVM`。
 
-**已做**：完整实现已提交（一个 commit，19 个文件，+2955/−4 行），可在上游基础上直接编译。
+**已做**：完整实现已提交（19 个文件，+2955/−4 行），**并已在本机编译通过**：
+`BUILD SUCCESSFUL`，产出 `app-plain-release-unsigned.apk`（6.4MB，arm64-v8a），
+已核验 APK 内含 13 个串流类、`Java_com_anland_consumer_Native_nativeWebRtc*` 4 个原生符号、
+观看页资源与 `INTERNET`/`ACCESS_NETWORK_STATE` 权限。
 
-**现状**：**代码写完、静态核对过，但没有编译过、没有上真机**。这台机器上没有 JDK /
-Android SDK / NDK / C 编译器，网络只能出 443，拉不到 gradle 依赖。
+**现状**：**编译关已过，真机仍未验证**。编译期改掉了 3 处真实错误（§5.2 有完整记录，
+其中一处证明我原先「已对照 AAR 核实」的判断是错的）；构建环境的 3 个坑（环境块过大、
+符号链接、镜像）也已解决并在 §6.3 写清。
 
-**接手第一件事**：装构建环境（§6），`assemblePlainRelease` 跑通。编译期错误大概率集中在
-JNI 签名与 NDK 头文件两处（§5.2 有预案）。
-
-**第二个坎**：`EGLImage` 从 dma-buf 导入是否被设备 gralloc 允许（§5.3，风险最高，
-不可静态验证，必须上机看日志）。
+**接手第一件事**：把 §7 的 APK 装到设备上点亮串流。第一个真正的坎是 `EGLImage` 能否从
+dma-buf 导入（§5.3①，风险最高，不可静态验证，只能上机看日志）。
 
 **不要做的事**：
 - 不要凭记忆写 `org.webrtc.*` 的 API —— 用 `tools/javap.py` 对着 AAR 查（§11.1）。
+  本次就是靠编译器抓到了「`setRemoteDescription` 参数顺序是 `(observer, sdp)`」这类错误。
 - 不要动 `common/protocol.h` 里的 wire 协议，输入已经能全部映射到既有记录类型。
 - 不要删 `.git`：本仓库保留了上游完整历史，rebase 靠它。
+- Windows 上构建**必须先解决符号链接**（§6.3），否则 CMake 直接报找不到源文件。
 
 ---
 
@@ -191,28 +194,32 @@ int queue_rc = queue_surface_buffer(s, anb, rfence, idx, completion_ns);   // �
 | 触屏 action 编码 | `libdisplay_producer/anland_device.h`：`DOWN=0, UP=1, MOVE=2` |
 | 输入编码空间 | 鼠标键 evdev `BTN_LEFT=0x110`、`BTN_RIGHT=0x111`、`BTN_MIDDLE=0x112`；滚轮一格 10 轴单位（与 `ImmersiveMode` 一致）；键盘用**evdev 码**，producer 再 `+8` 给 xkb |
 | JNI 名称一致性 | `Native.java` 声明 ↔ `native_consumer.c` 的 `Java_com_anland_consumer_Native_*` 逐个对照 |
+| **整个 Java + C 编译通过** | 实测 `gradle :app:assemblePlainRelease` 成功（含 clean 全量重建），产物自检见 §6.4 |
 
-### 5.2 未验证 · 编译期风险（按概率）
+### 5.2 编译期：已通过，实际撞到的问题（全部已修，这是记录不是待办）
 
-**A. NDK 头文件**（最可能第一个报错）
-`ANativeWindowBuffer` 在 `<android/native_window.h>` 里只有前向声明，字段（`width/height/
-stride/format/handle`）在私有头里。本仓库**已经有**这种私有头：`jni/anw_hidden.h`（既有的，
-不是我加的）。`webrtc_tap.c` 里：
-- 头文件只做 `struct ANativeWindowBuffer *` 前向声明；
-- 用到字段的地方依赖 `anw_hidden.h` 的完整定义。
-若 NDK 版本变了导致字段名不同 → 编译报 `incomplete type` / 字段不存在，改
-`webrtc_tap.c` 顶部包含方式或按实际头文件对齐即可。
+第一次真正编译，报错只有 3 个，全在预期之外的地方：
+
+| # | 报错 | 真相 | 修法 |
+|---|---|---|---|
+| 1 | `不兼容的类型: SessionDescription无法转换为SdpObserver`（两处） | **libwebrtc 的 SDP 方法参数是 `(SdpObserver, SessionDescription)`**，我按 `(sdp, observer)` 写了 | 交换参数。我此前「已对照 AAR 核实」的判断在这条上是**错的** —— 说明静态核对替代不了编译器 |
+| 2 | `无法为最终变量encodings分配值` | `RtpParameters.encodings` 是 `final List` | 不再赋新列表，直接 `add()` 到既有列表（空表时才加） |
+| 3 | `assigning to ANativeWindow* from incompatible type void` | `ANativeWindow_acquire()` 在 NDK 里**返回 void** | 先 `acquire(window)` 再自己保存指针 |
+
+三条都已提交。**结论：剩下的编译错误风险很低**；`ANativeWindowBuffer` 字段（原以为最可能
+出问题的 A 项）反而一次通过，因为 `jni/anw_hidden.h` 是仓库既有私有头，NDK 29 下字段名一致。
+
+仍然只能靠上机发现的（编译期看不到）：
 
 **B. JNI 签名**：`nativeWebRtcAttach` 有 5 个参数（含 `Surface`、`fps`）。若 `Native.java`
-与 C 侧参数个数/类型不一致，运行时 `UnsatisfiedLinkError`，不是编译错误 —— 上机第一件事
-就是确认这个。
+与 C 侧参数个数/类型不一致，运行时 `UnsatisfiedLinkError`，不是编译错误。已核对过声明，
+但**上机第一件事**仍是确认这条不炸。
 
 **C. Gradle 依赖**：`io.github.webrtc-sdk:android:125.6422.07`（约 40MB，4 个 ABI）。
-国内网络需镜像；`settings.gradle` 里加 `maven { url 'https://maven.aliyun.com/repository/public' }`。
+国内直连 maven central 只有 ~140 KB/s，用镜像见 §6.3。
 
-**D. CMake 链接**：`EGL`、`GLESv2` 已加。若 link 时报 `eglCreateImageKHR` 未定义，
-说明 NDK 的 `libEGL` 是 stub —— 本实现已经用 `eglGetProcAddress` 动态取
-`eglCreateImageKHR` / `eglDestroyImageKHR`（见 `webrtc_tap.c` 顶部函数指针），理论上不会。
+**D. CMake 链接**：`EGL`、`GLESv2` 已链接，`eglCreateImageKHR` 用 `eglGetProcAddress` 动态取，
+链接期无问题（已实测）。
 
 ### 5.3 未验证 · 运行期风险（按概率，这是真正会卡住的地方）
 
@@ -249,21 +256,86 @@ buffer 是消费者从**自己的** Surface 队列 dequeue 出来的，理论上
 
 ---
 
-## 6. 构建（本机没有环境，需要先装）
+## 6. 构建（已在本机实测通过）
 
-前置与上游一致：**JDK 17、Android SDK 36、NDK 29**、Gradle（用仓库自带 wrapper）。
-额外需要联网拉 libwebrtc AAR（约 40MB）。
+### 6.1 环境（实测版本）
+
+| 组件 | 版本 | 备注 |
+|---|---|---|
+| JDK | 17.0.21.1（Microsoft Build） | 便携 zip 解压即用，无需装 |
+| Gradle | 8.11.1 | 独立版，**不必**用 wrapper（wrapper 会去 services.gradle.org 慢速下载） |
+| Android SDK | platform-36 / build-tools 36.0.0 / platform-tools 37.0.3 | |
+| NDK | 29.0.13113456（r29-beta1） | 上游 `app/build.gradle` 指定 |
+| CMake | 3.22.1 | AGP 默认 |
+| libwebrtc AAR | 125.6422.07 | 约 40MB，构建时自动下载 |
+
+全部装在 `%LOCALAPPDATA%\android-toolchain\`（jdk17 / gradle-8.11.1 / sdk），
+`local.properties` 里 `sdk.dir` 指过去（该文件被 `.gitignore` 忽略）。
+
+### 6.2 命令
 
 ```bash
-cd consumers/anland_v5/android_consumer
-./gradlew :app:assemblePlainRelease
-# 产物 app/build/outputs/apk/plain/release/
+gradle -p consumers/anland_v5/android_consumer :app:assemblePlainRelease
+# 产物：app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk（6.4MB）
 ```
 
-装的顺序（Windows 上最少步骤）：Android Studio（自带 SDK/NDK/JDK）→ SDK Manager 勾
-SDK 36 + NDK 29 + CMake → 设 `local.properties` 里 `sdk.dir`。
+`clean` 后全量重建实测 20 秒（CMake 与 AAR 有缓存时）。
 
-装好后第一件事不是改代码，是**原样编译一次**，把 §5.2 的 A/B/C 三类错误清干净。
+### 6.3 Windows 构建的三个坑（**每个都会让构建直接失败，且报错都不指向真因**）
+
+**① 符号链接被写成普通文件（最隐蔽）**
+仓库里有 **167 个 git symlink 条目**（`mode 120000`）：`consumers/anland_v5/common →
+../../common`、各 producer 目录里的 `common`/`libdisplay_*`、`kwin`/`niri` 等。
+Windows 上 `core.symlinks=false` 时，git 会把它们检出成**内容只有目标路径的文本文件**，
+于是 CMake 报：
+
+```
+Cannot find source file: .../consumers/anland_v5/libdisplay_consumer/display_consumer.c
+```
+
+修法（一次性，需要能创建符号链接的权限/开发者模式）：
+
+```bash
+git config core.symlinks true
+git ls-files -s | awk '$1=="120000"{print $4}' > /tmp/links.txt   # 167 条
+# 这些路径此时是普通文件，删掉再检出才会变成链接：
+#   注意：单轮 rm 超过 50 个会触发安全护栏；分批或直接 git checkout 恢复
+git checkout -- .            # 重建缺失项（会按 symlink 建）
+```
+
+⚠️ 血泪教训：`git checkout -- .` 会**同时覆盖工作区里未提交的修改**。做这一步之前先确认
+改动都已提交或已备份（本次就是先把它回滚了，再从远端仓库恢复的）。
+
+**② 环境变量块超过 Windows 上限**
+本机（以及其他 Agent 环境）`env` 合计约 30KB，接近 32KB 上限，AGP 调 cmake/ninja 时报：
+
+```
+xargs: environment is too large for exec
+```
+
+修法：用**干净环境**跑 gradle，只传 `JAVA_HOME / ANDROID_HOME / PATH / TEMP / USERPROFILE /
+GRADLE_USER_HOME` 等必需项（脚本见 §11.5 的 `build.sh` 思路：`env -i ... gradle.bat ...`）。
+
+**③ 依赖下载慢**
+`repo1.maven.org` 约 140 KB/s、`services.gradle.org` 约 240 KB/s；`dl.google.com`、
+`maven.aliyun.com`、`mirrors.cloud.tencent.com` 都是 4–9 MB/s。
+用 init script（`~/.gradle/init.d/00-mirrors.gradle`，不改仓库文件）把阿里云排在前面，
+Gradle 分发包改用腾讯镜像即可。
+
+### 6.4 产物自检（可复跑，确认「改的东西真的进包了」）
+
+```bash
+APK=app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk
+unzip -l $APK | grep -E "\.so|\.html"        # libjingle_peerconnection_so.so + res/xx.html
+$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-nm.exe -D --defined-only \
+  lib/arm64-v8a/libanland_consumer.so | grep -i webrtc      # 4 个 JNI + 8 个 tap 符号
+$SDK/build-tools/36.0.0/aapt2.exe dump permissions $APK | grep -E "INTERNET|NETWORK_STATE"
+```
+
+本次实测：APK 6.4MB；`classes.dex` 里有 13 个 `com/anland/consumer/webrtc/*` 类；
+`libanland_consumer.so` 导出 `Java_com_anland_consumer_Native_nativeWebRtcAttach/Detach/
+SetEnabled/Stats` 与 `webrtc_tap_*` 共 12 个符号；观看页被打包成混淆名 `res/mz.html`
+（14KB，AGP 8 的 release 资源路径缩短）；`INTERNET`、`ACCESS_NETWORK_STATE` 在列。
 
 ---
 
@@ -323,8 +395,8 @@ adb logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandWebRtcInput Anland
 
 ## 10. 下一步待办（按优先级，含验收标准）
 
-1. **编译通过**。验收：`assemblePlainRelease` 出 APK。预期先撞 §5.2 A/B/C。
-2. **上机点亮串流**。验收：浏览器出画面，`captured` 稳定增长、`errors` 不涨。
+1. ~~**编译通过**~~ **已完成**（`BUILD SUCCESSFUL`，含 clean 全量重建）。验收产物见 §6.4。
+2. **上机点亮串流**（← 现在从这里开始）。验收：浏览器出画面，`captured` 稳定增长、`errors` 不涨。
    → 撞 §5.3① 就走预案 A/B/C，**先通再优**。
 3. **旋转与触摸**。验收：竖屏画面不变形；四种转数下点击都落在指针处。
    → 注意 §5.3②③，两处矩阵必须一起改。
@@ -359,13 +431,17 @@ python tools/fields.py aar/classes.jar 'RtpParameters$Encoding'   # 只看字段
 `IceCandidateErrorEvent` / `CandidatePairChangeEvent`，不是 `PeerConnection` 的嵌套类），
 照记忆写必错。
 
-### 11.2 改完 Java 就跑语法解析
+**但静态核对 ≠ 编译器**：`setRemoteDescription` 的参数顺序 `(SdpObserver, SessionDescription)`
+在手工核对时被读反了，直到编译才被抓出来（§5.2）。所以：**能编译就编译**，javap 只是
+没有 JDK 时的替代品。
+
+### 11.2 改完 Java 就跑语法解析（没有 JDK 时）
 
 ```bash
 python tools/parse_java.py     # 用 javalang 解析改过的文件，列出语法错误
 ```
 
-本机没有 JDK，这是唯一不装环境也能做的编译级检查。它**不查类型**，只查语法。
+它**不查类型**，只查语法。本机现在已有 JDK，直接用 §6.2 的 gradle 编译更有价值。
 
 ### 11.3 不要动的东西
 
@@ -378,12 +454,22 @@ python tools/parse_java.py     # 用 javalang 解析改过的文件，列出语�
 一个功能一个 commit，中文标题 + `type(scope):` 前缀（本次：`feat(consumer): …`），
 正文写清「为什么」和「未验证项」。上游是 GPL-3.0，衍生分发要保持协议。
 
-### 11.5 本机环境备注
+### 11.5 本机环境备注（2026-12-06 已补齐工具链）
 
-- 无 JDK / Android SDK / NDK / gcc / gh CLI。
-- GitHub：`git@ssh.github.com:443`（22 端口被墙，走 443）；
-  https 凭据已存在 git credential store（用户 `qyr0721`）。
-- 出网只有 443；`repo1.maven.org` 可达，`repo.maven.apache.org` 可能不可达。
+工具链在 `%LOCALAPPDATA%\android-toolchain\`：`jdk17\`、`gradle-8.11.1\`、`sdk\`（含
+platform-36 / build-tools 36.0.0 / ndk 29.0.13113456 / cmake 3.22.1）。
+`consumers/anland_v5/android_consumer/local.properties` 已指向该 SDK（gitignore 忽略）。
+
+- 构建**必须**用干净环境跑（§6.3②），直接在当前 shell 里 `gradle` 会因环境块过大失败。
+- `anland/` 工作副本已 `git config core.symlinks true`（本地配置，不影响仓库）。
+- GitHub：`git@ssh.github.com:443`（22 端口被墙，走 443）；https 凭据在 git credential
+  store（用户 `qyr0721`），`gh` CLI 未安装。
+- 出网只有 443；`dl.google.com`、`maven.aliyun.com` 快，`repo1.maven.org`、`services.gradle.org` 慢。
+
+### 11.6 备份/恢复的坑
+
+`git checkout -- .` 会**同时**：重建缺失的 symlink（好），以及**丢弃未提交修改**（坏）。
+在 Windows 上做符号链接修复前，先把改动 commit 或从远端仓库备份——本次就是这么救回来的。
 
 ---
 

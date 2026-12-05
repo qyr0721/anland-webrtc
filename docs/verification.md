@@ -105,10 +105,34 @@ grep -n -A5 "Java_com_anland_consumer_Native_nativeWebRtc" app/src/main/jni/nati
 `nativeWebRtcAttach` 是 5 参数（`handle, Surface, w, h, fps`）。**参数个数错不会编译报错**，
 只会运行时 `UnsatisfiedLinkError`，所以上机第一件事就是看这条日志。
 
-## 7. 明确**没有**验证的
+## 7. 编译验证（2026-12-06 补做，本机）
 
-- 没有编译过（无 JDK/SDK/NDK）。
-- 没有上过真机。
+工具链补齐后第一次真编译，`gradle :app:assemblePlainRelease` 报 3 个错误，全部修复：
+
+| 报错 | 真相 | 修法 |
+|---|---|---|
+| `不兼容的类型: SessionDescription无法转换为SdpObserver` | `PeerConnection.setRemoteDescription/setLocalDescription` 的参数顺序是 **`(SdpObserver, SessionDescription)`** | 交换实参 |
+| `无法为最终变量encodings分配值` | `RtpParameters.encodings` 是 `final List` | 改成向既有列表 `add()` |
+| `assigning to ANativeWindow* from incompatible type void` | `ANativeWindow_acquire()` 返回 `void` | 先 acquire，再自行保存指针 |
+
+第一条**推翻了我先前手工核对的结论**：当时读 javap 输出把参数顺序看反了。这正是
+「静态核对不能替代编译器」的证据，`HANDOFF.md` §5.2 已改成记录而不是预案。
+
+产物自检（可复跑）：
+
+```bash
+APK=app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk
+unzip -l $APK | grep -E '\.so|\.html'     # libjingle_peerconnection_so.so / res/mz.html
+# dex 里 13 个 com/anland/consumer/webrtc/* 类；.so 里 4 个 JNI + 8 个 webrtc_tap_* 符号
+aapt2 dump permissions $APK | grep -E 'INTERNET|NETWORK_STATE'
+```
+
+结果：APK 6.4MB（arm64-v8a），上述条目全部命中。
+
+## 8. 明确**没有**验证的
+
+- 没有上过真机：启动、出图、输入、旋转、性能全部未测。
 - dma-buf 能否被 `eglCreateImageKHR` 导入，取决于设备 gralloc 与 buffer usage，
   只能上机验证（`HANDOFF.md` §5.3①）。
+- JNI 签名一致性只在源码层核对过；运行时 `UnsatisfiedLinkError` 与否要上机才知。
 - 性能、发热、延迟全部未测。

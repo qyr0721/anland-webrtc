@@ -8,7 +8,7 @@
 > **接手/继续开发请先读 [`HANDOFF.md`](HANDOFF.md)**（施工账、已验证/未验证清单、下一步待办）。
 > 功能与使用说明见 [`doc/WebRTC_zh.md`](doc/WebRTC_zh.md)。
 >
-> 现状：代码完整、静态核对过，**尚未编译、未上真机**。
+> 现状：**已编译通过**（`BUILD SUCCESSFUL`，APK 6.4MB），**尚未上真机**。
 > 全部改动 = `git diff 457a396 HEAD`，独立补丁在 `patches/0001-anland-webrtc.patch`。
 
 <p align="left">
