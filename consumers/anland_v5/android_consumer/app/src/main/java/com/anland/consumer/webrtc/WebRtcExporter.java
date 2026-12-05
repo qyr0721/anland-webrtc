@@ -322,10 +322,11 @@ final class WebRtcExporter implements SignalingServer.Answerer {
     private SessionDescription awaitSdp(PeerConnection connection, SessionDescription remote,
                                         SessionDescription local) throws Exception {
         SdpStep step = new SdpStep();
+        // libwebrtc's parameter order is (observer, sdp), not (sdp, observer).
         if (remote != null)
-            connection.setRemoteDescription(remote, step);
+            connection.setRemoteDescription(step, remote);
         else if (local != null)
-            connection.setLocalDescription(local, step);
+            connection.setLocalDescription(step, local);
         else
             connection.createAnswer(step, new MediaConstraints());
         step.await();
@@ -342,10 +343,10 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             // The list is normally already populated by the answer; it is only
             // absent when the remote side did not declare an encoding, and an
             // empty list would make setParameters() a no-op.
-            if (parameters.encodings == null || parameters.encodings.isEmpty()) {
-                parameters.encodings = new ArrayList<>();
+            // `encodings` is final in org.webrtc.RtpParameters: fill it in
+            // place instead of assigning a new list.
+            if (parameters.encodings.isEmpty())
                 parameters.encodings.add(new RtpParameters.Encoding(null, true, null));
-            }
             RtpParameters.Encoding encoding = parameters.encodings.get(0);
             encoding.maxBitrateBps = bitrateKbps * 1000;
             encoding.maxFramerate = fps;

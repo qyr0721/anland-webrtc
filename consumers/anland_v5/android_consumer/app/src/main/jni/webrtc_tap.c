@@ -384,7 +384,10 @@ void webrtc_tap_set_window(struct webrtc_tap *tap, ANativeWindow *window,
         tap->pending_window = NULL;
     }
     if (window) {
-        tap->pending_window = ANativeWindow_acquire(window);
+        /* ANativeWindow_acquire() returns void: take the reference, then keep
+         * the pointer ourselves. The caller's reference stays theirs. */
+        ANativeWindow_acquire(window);
+        tap->pending_window = window;
         tap->pending_width = width;
         tap->pending_height = height;
     }
