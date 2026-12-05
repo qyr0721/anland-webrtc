@@ -2989,10 +2989,10 @@ index ba971e4..a414324 100644
          <item>Default (system)</item>
 diff --git a/doc/WebRTC_zh.md b/doc/WebRTC_zh.md
 new file mode 100644
-index 0000000..7ec9765
+index 0000000..8d44c13
 --- /dev/null
 +++ b/doc/WebRTC_zh.md
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,194 @@
 +# WebRTC 串流（anland 魔改说明）
 +
 +本文件描述在 **anland 5.x（`legacy` 分支）** 上新增的「把画面以 WebRTC 方式传输」功能：
@@ -3171,8 +3171,9 @@ index 0000000..7ec9765
 +  当编码器吃不下（码率过高、分辨率过高、软件编码）时，交换会被节流，进而让渲染线程
 +  等待。tap 里有一道帧率闸门（`webrtc_tap_set_max_fps`，取设置里的帧率），保证不会
 +  把 120Hz 面板的每一帧都塞进队列；真机上仍掉帧时，先降帧率、再降码率。
-+- **未在真机验证**：本改动只做了静态核对（libwebrtc 125 的 API 签名逐个对照 AAR 内
-+  `classes.jar`），没有在设备上编译运行过。首次上机请先看
++- **已编译通过，未上真机**：`gradle :app:assemblePlainRelease` 实测成功，产出
++  `app-plain-release-unsigned.apk`（6.4MB，arm64-v8a）。但没有在设备上跑过，
++  第一次上机请先看
 +  `logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandRtcInput`。
 +
 +## 7. 调试
