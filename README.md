@@ -5,11 +5,13 @@
 > 本仓库在 `SuperTurtleDev/anland@457a396` 之上加了一个 commit，把 Android 消费者的画面
 > 以 WebRTC 推给浏览器（EGL tap on dma-buf + libwebrtc + 网页观看端 + DataChannel 回传输入）。
 >
-> **接手/继续开发请先读 [`HANDOFF.md`](HANDOFF.md)**（施工账、已验证/未验证清单、下一步待办）。
+> **接手/继续开发请先读 [`AGENTS.md`](AGENTS.md)，再读 [`HANDOFF.md`](HANDOFF.md)**
+> （后者是施工账、已验证/未验证清单、错误预案与下一步待办）。
 > 功能与使用说明见 [`doc/WebRTC_zh.md`](doc/WebRTC_zh.md)。
 >
-> 现状：**已编译通过**（`BUILD SUCCESSFUL`，APK 6.4MB），**尚未上真机**。
+> 现状：**已编译通过**（`BUILD SUCCESSFUL`，APK 6.4MB，新克隆上实测可复现），**尚未上真机**。
 > 全部改动 = `git diff 457a396 HEAD`，独立补丁在 `patches/0001-anland-webrtc.patch`。
+> 构建只需两条命令：`sh tools/fix-symlinks.sh` + `sh tools/build-env-i.sh :app:assemblePlainRelease`。
 
 <p align="left">
   <img src="doc/logo.png" width="140" alt="Anland logo" />

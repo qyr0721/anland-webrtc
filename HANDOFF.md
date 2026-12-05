@@ -272,14 +272,26 @@ buffer 是消费者从**自己的** Surface 队列 dequeue 出来的，理论上
 全部装在 `%LOCALAPPDATA%\android-toolchain\`（jdk17 / gradle-8.11.1 / sdk），
 `local.properties` 里 `sdk.dir` 指过去（该文件被 `.gitignore` 忽略）。
 
-### 6.2 命令
+### 6.2 命令（在新克隆上实测通过：克隆 → 两条命令 → APK）
 
 ```bash
-gradle -p consumers/anland_v5/android_consumer :app:assemblePlainRelease
+# 1) 还原 symlink（Windows 检出必做，见 §6.3①）
+sh tools/fix-symlinks.sh
+
+# 2) 指向本机 SDK（local.properties 被 gitignore，不入库）
+printf 'sdk.dir=%s\n' "$(cygpath -w "$ANDROID_HOME")" \
+  > consumers/anland_v5/android_consumer/local.properties
+
+# 3) 干净环境构建（见 §6.3②，不能直接敲 gradle）
+sh tools/build-env-i.sh :app:assemblePlainRelease
 # 产物：app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk（6.4MB）
 ```
 
-`clean` 后全量重建实测 20 秒（CMake 与 AAR 有缓存时）。
+`clean` 后全量重建实测 20–30 秒（CMake 与 AAR 有缓存时）。
+
+`tools/build-env-i.sh` 支持覆盖：`ANLAND_PROJECT`（工程目录）、`ANLAND_TOOLCHAIN`
+（含 `jdk17/`、`gradle-*/`、`sdk/` 的工具链根目录）、`JAVA_HOME` / `ANDROID_HOME` / `GRADLE`。
+默认值按 `%LOCALAPPDATA%\android-toolchain\` 猜，换机器时设一遍即可。
 
 ### 6.3 Windows 构建的三个坑（**每个都会让构建直接失败，且报错都不指向真因**）
 
@@ -293,18 +305,17 @@ Windows 上 `core.symlinks=false` 时，git 会把它们检出成**内容只有�
 Cannot find source file: .../consumers/anland_v5/libdisplay_consumer/display_consumer.c
 ```
 
-修法（一次性，需要能创建符号链接的权限/开发者模式）：
+修法：**用 `tools/fix-symlinks.sh`**（只处理 mode=120000 的路径，不碰其它文件）：
 
 ```bash
-git config core.symlinks true
-git ls-files -s | awk '$1=="120000"{print $4}' > /tmp/links.txt   # 167 条
-# 这些路径此时是普通文件，删掉再检出才会变成链接：
-#   注意：单轮 rm 超过 50 个会触发安全护栏；分批或直接 git checkout 恢复
-git checkout -- .            # 重建缺失项（会按 symlink 建）
+sh tools/fix-symlinks.sh          # 有未提交修改时会拒绝执行，防误伤
+sh tools/fix-symlinks.sh --force  # 确认无碍时
+# 输出应形如：symlink 条目 167，已是真链接 167 / OK
 ```
 
-⚠️ 血泪教训：`git checkout -- .` 会**同时覆盖工作区里未提交的修改**。做这一步之前先确认
-改动都已提交或已备份（本次就是先把它回滚了，再从远端仓库恢复的）。
+⚠️ **不要用 `git checkout -- .`**：它确实能把链接建回来，但会**同时丢弃工作区里所有未提交
+的修改**（本次就这么回滚过一次，靠远端仓库才恢复）。脚本之所以逐路径 checkout，就是为了
+避开这一刀。
 
 **② 环境变量块超过 Windows 上限**
 本机（以及其他 Agent 环境）`env` 合计约 30KB，接近 32KB 上限，AGP 调 cmake/ninja 时报：
@@ -313,8 +324,12 @@ git checkout -- .            # 重建缺失项（会按 symlink 建）
 xargs: environment is too large for exec
 ```
 
+**注意这个坑会连坐**：不只是 cmake，`xargs` 这个命令**自己**都会挂（写 `fix-symlinks.sh`
+时第一版就用了 `xargs -0`，同样报这句）。所以在这些环境里要避免任何依赖 `xargs` 的写法。
+
 修法：用**干净环境**跑 gradle，只传 `JAVA_HOME / ANDROID_HOME / PATH / TEMP / USERPROFILE /
-GRADLE_USER_HOME` 等必需项（脚本见 §11.5 的 `build.sh` 思路：`env -i ... gradle.bat ...`）。
+GRADLE_USER_HOME` 等必需项 —— 已入库为 **`sh tools/build-env-i.sh <gradle 任务...>`**，
+不要自己重新拼一遍。
 
 **③ 依赖下载慢**
 `repo1.maven.org` 约 140 KB/s、`services.gradle.org` 约 240 KB/s；`dl.google.com`、
@@ -477,7 +492,8 @@ python tools/parse_java.py     # 用 javalang 解析改过的文件，列出语�
 platform-36 / build-tools 36.0.0 / ndk 29.0.13113456 / cmake 3.22.1）。
 `consumers/anland_v5/android_consumer/local.properties` 已指向该 SDK（gitignore 忽略）。
 
-- 构建**必须**用干净环境跑（§6.3②），直接在当前 shell 里 `gradle` 会因环境块过大失败。
+- 构建**必须**用干净环境跑（§6.3②）：`sh tools/build-env-i.sh :app:assemblePlainRelease`。
+- 符号链接用 `sh tools/fix-symlinks.sh`（§6.3①），别用 `git checkout -- .`。
 - `anland/` 工作副本已 `git config core.symlinks true`（本地配置，不影响仓库）。
 - GitHub：`git@ssh.github.com:443`（22 端口被墙，走 443）；https 凭据在 git credential
   store（用户 `qyr0721`），`gh` CLI 未安装。

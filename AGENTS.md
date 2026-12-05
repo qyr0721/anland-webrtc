@@ -1,0 +1,88 @@
+# AGENTS.md — 接手本仓库先读这里
+
+本仓库是 `SuperTurtleDev/anland`（Android Wayland 宿主）的魔改分支：**把 Android 消费者
+的画面以 WebRTC 推给浏览器观看**（EGL tap on dma-buf + libwebrtc + 网页观看端 + DataChannel
+回传输入）。
+
+> **你要读的唯一长文档是 [`HANDOFF.md`](HANDOFF.md)**（约 500 行：施工账、逐文件规则、
+> 已验证/未验证清单、错误预案、待办）。本文件只负责让你别走错第一步。
+
+## 现在是什么状态
+
+| 项 | 状态 |
+|---|---|
+| 代码 | 完成。全部改动 = `git diff 457a396 HEAD`（19 文件，+2955/−4） |
+| 编译 | **已通过**（JDK 17 / SDK 36 / NDK 29 / Gradle 8.11.1，`clean` 全量重建也过） |
+| 产物 | `app-plain-release-unsigned.apk` 6.4MB（arm64-v8a），需 `apksigner` 签名才能装 |
+| 真机 | **未验证**。未跑过一次串流，未测过延迟/发热 |
+| 卡点 | 设备上 `eglCreateImageKHR` 能否导入跨进程 dma-buf（只能上机看） |
+
+## 三步把工程恢复到能编译（Windows 检出必做）
+
+```bash
+git clone <this repo> && cd anland-webrtc
+
+# 1. 还原 167 个符号链接。仓库里有 167 个 mode=120000 条目，Windows 检出会写成文本文件，
+#    导致 CMake 报「找不到 display_consumer.c / protocol.h」——报错不指向真因。
+sh tools/fix-symlinks.sh
+
+# 2. 让工程指向你的 SDK（gitignore 忽略，不入库）
+printf 'sdk.dir=%s\n' "$(cygpath -w "$ANDROID_HOME")" \
+  > consumers/anland_v5/android_consumer/local.properties
+
+# 3. 用干净环境编译（不能直接敲 gradle，见下）
+sh tools/build-env-i.sh :app:assemblePlainRelease
+```
+
+`tools/build-env-i.sh` 不是可选封装：当前环境变量合计约 30KB，贴着 Windows 32KB 上限，
+直接跑 `gradle` 会让 AGP 调 cmake/ninja 时报 **`xargs: environment is too large for exec`**
+并且构建失败。同理，脚本里不能用 `xargs`。
+
+## 硬规则（违反会白跑几小时）
+
+1. **不要凭记忆写 `org.webrtc.*` API**。用 `tools/javap.py` 直接读 AAR 的 `classes.jar`：
+   `python tools/javap.py <aar-or-classes.jar> PeerConnection`。这次就是这么发现
+   `setRemoteDescription` 参数顺序是 `(SdpObserver, SessionDescription)`（我原先记反了，
+   一直以为是「已核对」，直到编译器报错）。
+2. **不要动 wire 协议**：`common/protocol.h`、`libdisplay_producer/anland_device.h`。
+   本次一个字节没改，所有输入都已映射到既有记录类型。
+3. **不要改 `producers/*`**：改动要在「任意 producer 后端都能用」的边界内。
+4. **不要在 Windows 上 `git checkout -- .`**：会顺带丢弃所有未提交修改（踩过）。
+   要重建链接用 `tools/fix-symlinks.sh`，它只动 symlink 路径。
+5. **旋转必须两处一起改**：捕获面尺寸交换（`WebRtcExporter.surfaceWidth/Height`）+ 触摸
+   坐标逆映射（`RemoteInput`）。只改一处 → 竖屏画面压扁或点不到。
+   注意 `buffer_turns = -1` 表示「无变换」，`-1 & 3` 会错成 270°。
+
+## 代码地图
+
+| 文件 | 职责 |
+|---|---|
+| `jni/webrtc_tap.c` `.h` | 捕获核心：EGL 上下文、dma-buf→EGLImage、旋转着色器、present 到 SurfaceTexture、帧率闸门 |
+| `jni/native_consumer.c` | 在 `queueBuffer` **之前**插入捕获（`dup` render fence 自己等，8ms 上限，超时只丢该帧） |
+| `java/.../webrtc/WebRtcExporter.java` | PeerConnection / SDP / 码率 / 生命周期 |
+| `java/.../webrtc/DisplayCapturer.java` | `VideoCapturer` 实现，按外部推来的帧喂 libwebrtc |
+| `java/.../webrtc/SignalingServer.java` | HTTP 信令 + 令牌 + 观看页下发 |
+| `java/.../webrtc/RemoteInput.java` | DataChannel → `push_input_event`（触摸/按键/滚轮/文本） |
+| `java/.../webrtc/WebRtcStreamManager.java` | 单例，跟随显示启停与几何变化 |
+| `res/raw/anland_viewer.html` | 浏览器观看端（H.264 优先、坐标归一化、evdev 键表、统计） |
+| `doc/WebRTC_zh.md` | 架构与使用说明 |
+
+## 下一步（按优先级）
+
+1. **上机点亮串流**（唯一真卡点）：装 APK → 设置里开「WebRTC 串流」→ 浏览器开地址。
+   ```bash
+   adb logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandWebRtcInput
+   ```
+   `webrtc_tap` 的 `errors` 计数在涨 = dma-buf 导入被 gralloc 拒绝 → 按 `HANDOFF.md`
+   §5.3① 的三级预案走（先加 lock 再导入 → 退回 CPU 拷贝 → 改 Surface usage）。
+2. 去掉 GPU→CPU 回读：`HardwareVideoEncoderFactory` 开 surface 模式，或 tap 直接画进
+   MediaCodec 的 input Surface（连 `DisplayCapturer` 都可省）。性能上最大的一笔。
+3. STUN/TURN：`RTCConfiguration.iceServers`。现在只走 LAN host candidate。
+4. 守护进程侧出口（`--webrtc-server` 的等价物）：窗口关掉也能推、支持多观看端。
+   代价是要动 daemon，脱离「只改一个 app」的干净边界。
+
+## 其它
+
+- 基座与协议：`README.md` / `README_zh.md`（上游原文）、`doc/`。
+- 上游基线 commit `457a396`，**保留完整历史**，可直接 rebase 到新版上游。
+- 许可证 GPL-3.0，衍生分发需保持。

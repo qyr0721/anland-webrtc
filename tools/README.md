@@ -1,6 +1,27 @@
-# tools/ — 离线核对脚本
+# tools/ — 构建辅助与离线核对脚本
 
-本机没有 JDK / Android SDK，下面这两个脚本是本次开发的「眼睛」：**不凭记忆写 API**。
+## 构建（Windows 检出必做）
+
+```bash
+sh tools/fix-symlinks.sh                    # 还原 167 个 mode=120000 的符号链接
+sh tools/build-env-i.sh :app:assemblePlainRelease
+```
+
+**`fix-symlinks.sh`**：Windows 上 git 会把符号链接检出成「内容只有目标路径的文本文件」，
+导致 CMake 报找不到 `display_consumer.c`（报错不指向真因）。脚本只处理 mode=120000 的条目，
+逐路径 `git checkout`，**不碰任何有修改的文件**；工作区脏时会拒绝执行（`--force` 可跳过该检查）。
+刻意不用 `xargs` —— 见下。
+
+**`build-env-i.sh`**：用 `env -i` 只传构建必需的变量后调用 gradle。当前环境变量合计约 30KB，
+贴着 Windows 32KB 上限，直接跑 `gradle` 会让 AGP 调 cmake/ninja 时报
+`xargs: environment is too large for exec`。可覆盖 `ANLAND_PROJECT` / `ANLAND_TOOLCHAIN` /
+`JAVA_HOME` / `ANDROID_HOME` / `GRADLE`。
+
+> 注意这个坑会连坐：`xargs` 命令**自己**也会因环境块过大而失败，所以这两个脚本里都避免用它。
+
+## 离线核对（没有 JDK 时也能读 AAR）
+
+本机没有 JDK / Android SDK，下面这几个脚本是本次开发的「眼睛」：**不凭记忆写 API**。
 
 ## `javap.py` —— 读 AAR 里的真实方法签名
 
