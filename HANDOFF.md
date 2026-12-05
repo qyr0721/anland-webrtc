@@ -278,11 +278,7 @@ buffer 是消费者从**自己的** Surface 队列 dequeue 出来的，理论上
 # 1) 还原 symlink（Windows 检出必做，见 §6.3①）
 sh tools/fix-symlinks.sh
 
-# 2) 指向本机 SDK（local.properties 被 gitignore，不入库）
-printf 'sdk.dir=%s\n' "$(cygpath -w "$ANDROID_HOME")" \
-  > consumers/anland_v5/android_consumer/local.properties
-
-# 3) 干净环境构建（见 §6.3②，不能直接敲 gradle）
+# 2) 干净环境构建（见 §6.3②，不能直接敲 gradle）
 sh tools/build-env-i.sh :app:assemblePlainRelease
 # 产物：app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk（6.4MB）
 ```
@@ -293,7 +289,10 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
 （含 `jdk17/`、`gradle-*/`、`sdk/` 的工具链根目录）、`JAVA_HOME` / `ANDROID_HOME` / `GRADLE`。
 默认值按 `%LOCALAPPDATA%\android-toolchain\` 猜，换机器时设一遍即可。
 
-### 6.3 Windows 构建的三个坑（**每个都会让构建直接失败，且报错都不指向真因**）
+`local.properties` 不入库，脚本发现缺失会按 `ANDROID_HOME` 自动生成。**不要手敲
+`sdk.dir=C:\...`** —— 见 §6.3④。
+
+### 6.3 Windows 构建的四个坑（**每个都会让构建直接失败，且报错都不指向真因**）
 
 **① 符号链接被写成普通文件（最隐蔽）**
 仓库里有 **167 个 git symlink 条目**（`mode 120000`）：`consumers/anland_v5/common →
@@ -336,6 +335,20 @@ GRADLE_USER_HOME` 等必需项 —— 已入库为 **`sh tools/build-env-i.sh <g
 `maven.aliyun.com`、`mirrors.cloud.tencent.com` 都是 4–9 MB/s。
 用 init script（`~/.gradle/init.d/00-mirrors.gradle`，不改仓库文件）把阿里云排在前面，
 Gradle 分发包改用腾讯镜像即可。
+
+**④ `local.properties` 里的反斜杠被当转义符**（最新踩到，且是我自己写进文档的错误做法）
+`.properties` 格式里 `\` 是转义符：`C:\Users\...` 中的 `\U` 会被当 Unicode 转义、`\t` 变制表符。
+于是 Gradle 在配置阶段抛：
+
+```
+A problem occurred configuring project ':app'.
+> Failed to notify project evaluation listener.
+   > 文件名、目录名或卷标语法不正确。
+```
+
+修法：用**正斜杠**写，即 `sdk.dir=C:/Users/xxx/AppData/Local/android-toolchain/sdk`
+（`cygpath -m` 的输出）。`tools/build-env-i.sh` 已负责在缺失时自动生成正确内容，
+所以正常情况下你不需要手写这个文件；要手写就用 `cygpath -m`，不要用 `cygpath -w`。
 
 ### 6.4 产物自检（可复跑，确认「改的东西真的进包了」）
 

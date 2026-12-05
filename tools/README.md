@@ -17,6 +17,10 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
 `xargs: environment is too large for exec`。可覆盖 `ANLAND_PROJECT` / `ANLAND_TOOLCHAIN` /
 `JAVA_HOME` / `ANDROID_HOME` / `GRADLE`。
 
+它还会在 `local.properties` 缺失时按 `ANDROID_HOME` 自动生成（`cygpath -m` 的正斜杠形式）。
+手写的话**必须用正斜杠**：`.properties` 里反斜杠是转义符，`C:\Users` 的 `\U` 会被当 Unicode
+转义，Gradle 报「文件名、目录名或卷标语法不正确」。
+
 > 注意这个坑会连坐：`xargs` 命令**自己**也会因环境块过大而失败，所以这两个脚本里都避免用它。
 
 ## 离线核对（没有 JDK 时也能读 AAR）

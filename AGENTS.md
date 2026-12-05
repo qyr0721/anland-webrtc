@@ -17,7 +17,7 @@
 | 真机 | **未验证**。未跑过一次串流，未测过延迟/发热 |
 | 卡点 | 设备上 `eglCreateImageKHR` 能否导入跨进程 dma-buf（只能上机看） |
 
-## 三步把工程恢复到能编译（Windows 检出必做）
+## 两步把工程恢复到能编译（Windows 检出必做）
 
 ```bash
 git clone <this repo> && cd anland-webrtc
@@ -26,17 +26,18 @@ git clone <this repo> && cd anland-webrtc
 #    导致 CMake 报「找不到 display_consumer.c / protocol.h」——报错不指向真因。
 sh tools/fix-symlinks.sh
 
-# 2. 让工程指向你的 SDK（gitignore 忽略，不入库）
-printf 'sdk.dir=%s\n' "$(cygpath -w "$ANDROID_HOME")" \
-  > consumers/anland_v5/android_consumer/local.properties
-
-# 3. 用干净环境编译（不能直接敲 gradle，见下）
+# 2. 编译（local.properties 缺省时脚本会自动生成，见下）
 sh tools/build-env-i.sh :app:assemblePlainRelease
 ```
 
-`tools/build-env-i.sh` 不是可选封装：当前环境变量合计约 30KB，贴着 Windows 32KB 上限，
-直接跑 `gradle` 会让 AGP 调 cmake/ninja 时报 **`xargs: environment is too large for exec`**
-并且构建失败。同理，脚本里不能用 `xargs`。
+`tools/build-env-i.sh` 不是可选封装：
+
+- 当前环境变量合计约 30KB，贴着 Windows 32KB 上限，直接跑 `gradle` 会让 AGP 调 cmake/ninja
+  时报 **`xargs: environment is too large for exec`**；同理脚本里不能用 `xargs`（它自己也会挂）。
+- 它会按 `ANLAND_TOOLCHAIN` / `JAVA_HOME` / `ANDROID_HOME` 推导路径，并在缺少
+  `local.properties` 时自动生成（用 `cygpath -m` 的正斜杠形式）。
+  **别手敲 `sdk.dir=C:\...`**：`.properties` 里反斜杠是转义符，`\U` 会被当 Unicode 转义，
+  Gradle 随即报「文件名、目录名或卷标语法不正确」，报错完全不指向真因。
 
 ## 硬规则（违反会白跑几小时）
 

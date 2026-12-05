@@ -22,6 +22,10 @@ PROJ=${ANLAND_PROJECT:-$REPO_ROOT/consumers/anland_v5/android_consumer}
 
 # Windows 路径 <-> POSIX 路径。没有 cygpath（Linux/macOS）时原样使用。
 w() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+# 正斜杠的 Windows 路径（C:/Users/...）。写 local.properties 必须用它：
+# .properties 里反斜杠是转义符，C:\Users 会被解释成 \U 转义，Gradle 于是报
+# 「文件名、目录名或卷标语法不正确」——报错完全不指向真因。
+m() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
 DEFAULT_TOOL=${LOCALAPPDATA:-}
 if [ -n "$DEFAULT_TOOL" ]; then
@@ -70,6 +74,17 @@ TEMP_WIN=$(w "${TMPDIR:-${TEMP:-/tmp}}")
 USERPROFILE_WIN=$(w "$HOME")
 HOMEDRIVE_WIN=${USERPROFILE_WIN%%:*}:      # C:\Users\x  ->  C:
 HOMEPATH_WIN=${USERPROFILE_WIN#*:}         # C:\Users\x  ->  \Users\x
+
+# local.properties 不入库（gitignore），缺少时按 ANDROID_HOME 自动生成，
+# 省掉一个「照文档手敲却敲错」的机会。已存在则不动（可能是有意指向别的 SDK）。
+if [ ! -f "$PROJ/local.properties" ] && [ -n "$AH" ]; then
+    printf 'sdk.dir=%s\n' "$(m "$AH")" > "$PROJ/local.properties"
+    echo "已生成 $PROJ/local.properties : sdk.dir=$(m "$AH")" >&2
+fi
+
+if [ ! -d "$(m "$AH" 2>/dev/null || printf '%s' "$AH")" ] && [ -n "$AH" ]; then
+    echo "警告：ANDROID_HOME 不存在: $AH（先装 SDK，或设 ANLAND_TOOLCHAIN/JAVA_HOME/ANDROID_HOME）" >&2
+fi
 
 exec env -i \
     SystemRoot='C:\Windows' \
