@@ -56,7 +56,7 @@ dma-buf 导入（§5.3①，风险最高，不可静态验证，只能上机看�
 
 ## 2. 本仓库是什么
 
-- 仓库：`https://github.com/qyr0721/anland-webrtc`（**私有**，分支 `main`）
+- 仓库：`https://github.com/qyr0721/anland-webrtc`（**公开**，分支 `main`，无需凭据即可克隆）
 - 基座：`https://github.com/SuperTurtleDev/anland`，GPL-3.0，**基线 commit `457a396`**
   （`Merge pull request #151 from Goldzxcbug/Gold`）。
 - 提交历史：`457a396`（上游，完整历史都在）→ `feat(consumer): 把画面以 WebRTC 串流输出`
@@ -64,7 +64,7 @@ dma-buf 导入（§5.3①，风险最高，不可静态验证，只能上机看�
 - 也就是说：**`git diff 457a396 HEAD` 就是全部改动**（28 个文件），可以随时 rebase 到上游新版本。
 
 ```bash
-git clone https://github.com/qyr0721/anland-webrtc.git    # 私有仓库，需要 qyr0721 的凭据
+git clone https://github.com/qyr0721/anland-webrtc.git    # 公开仓库，无需凭据
 git diff --stat 457a396 HEAD
 ```
 

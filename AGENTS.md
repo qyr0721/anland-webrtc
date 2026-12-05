@@ -4,6 +4,9 @@
 的画面以 WebRTC 推给浏览器观看**（EGL tap on dma-buf + libwebrtc + 网页观看端 + DataChannel
 回传输入）。
 
+仓库地址：`https://github.com/qyr0721/anland-webrtc`（公开，**无需凭据即可克隆/读取**）。
+基线是上游 commit `457a396`，上游完整历史都在，可随时 rebase。
+
 > **你要读的唯一长文档是 [`HANDOFF.md`](HANDOFF.md)**（约 500 行：施工账、逐文件规则、
 > 已验证/未验证清单、错误预案、待办）。本文件只负责让你别走错第一步。
 
@@ -20,7 +23,8 @@
 ## 两步把工程恢复到能编译（Windows 检出必做）
 
 ```bash
-git clone <this repo> && cd anland-webrtc
+```bash
+git clone https://github.com/qyr0721/anland-webrtc.git && cd anland-webrtc
 
 # 1. 还原 167 个符号链接。仓库里有 167 个 mode=120000 条目，Windows 检出会写成文本文件，
 #    导致 CMake 报「找不到 display_consumer.c / protocol.h」——报错不指向真因。
