@@ -7,6 +7,14 @@
 # argument; running it bare starts both in the background (handy over ssh).
 set -eu
 
+# systemd starts us with a sane PATH; nsenter does not -- it hands over the
+# caller's environment, and the caller is Android's shell, whose PATH points at
+# /system/bin, which does not exist inside the container. Every helper this
+# script calls (sleep, and the python wrapper) then fails with "not found".
+# Pin it here so both entry points behave the same.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 SHM=/dev/shm/anland_frames
 WIDTH="${ANLAND_WIDTH:-1216}"
 HEIGHT="${ANLAND_HEIGHT:-1920}"

@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import socket
 
 from aiohttp import web
@@ -42,7 +43,38 @@ from aiortc.contrib.media import MediaPlayer
 
 import frame_source
 
-TOKEN = os.environ.get("RTC_TOKEN", "48d3aaac8bc88ec0")
+def _load_token():
+    """Environment, then a file, then a fresh random one.
+
+    The default used to be a constant baked into this file, so every deployment
+    shared one secret and anyone who has read the repo could watch any screen.
+    A per-install random token in a 0600 file keeps the zero-config path while
+    removing the shared secret. Set RTC_TOKEN to override, RTC_TOKEN_FILE to
+    move where the generated one lives.
+    """
+    from_env = os.environ.get("RTC_TOKEN", "").strip()
+    if from_env:
+        return from_env
+    path = os.environ.get("RTC_TOKEN_FILE", "/opt/rtc/token")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            saved = handle.read().strip()
+        if saved:
+            return saved
+    except FileNotFoundError:
+        pass
+    fresh = secrets.token_hex(8)
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(fresh + "\n")
+        os.chmod(path, 0o600)
+        print("generated token %s -> %s" % (fresh, path), flush=True)
+    except OSError as exc:
+        print("could not persist token to %s: %s" % (path, exc), flush=True)
+    return fresh
+
+
+TOKEN = _load_token()
 PORT = int(os.environ.get("RTC_PORT", "8190"))
 FPS = int(os.environ.get("RTC_FPS", "30"))
 SHM = os.environ.get("RTC_SHM", "/dev/shm/anland_frames")
@@ -120,12 +152,31 @@ def pick_source():
     return "anland" if frame_source.probe(SHM).get("ok") else "pattern"
 
 
+def token_ok(request):
+    """Constant-time token check.
+
+    Only /offer used to check the token, so the page and /api/info were open to
+    anyone on the hotspot: they leak the resolution, the frame counter and the
+    writer pid, and they read viewer.html off disk on every hit. Compare with
+    compare_digest so the check does not leak the token a character at a time.
+    """
+    given = request.rel_url.query.get("token", "")
+    return secrets.compare_digest(given, TOKEN)
+
+
 async def index(request):
+    if not token_ok(request):
+        return web.Response(
+            status=403,
+            text="forbidden: open this page with ?token=<token>\n",
+            content_type="text/plain")
     html = open("/opt/rtc/viewer.html", encoding="utf-8").read()
     return web.Response(text=html, content_type="text/html")
 
 
 async def info(request):
+    if not token_ok(request):
+        return web.Response(status=403)
     return web.json_response({
         "app": "container-webrtc",
         "advertise": ADVERTISE,
@@ -155,8 +206,7 @@ def attach_source(pc):
 
 
 async def offer(request):
-    token = request.rel_url.query.get("token", "")
-    if token != TOKEN:
+    if not token_ok(request):
         return web.Response(status=403)
     body = await request.json()
     pc = RTCPeerConnection()
