@@ -17,12 +17,18 @@
 已核验 APK 内含 13 个串流类、`Java_com_anland_consumer_Native_nativeWebRtc*` 4 个原生符号、
 观看页资源与 `INTERNET`/`ACCESS_NETWORK_STATE` 权限。
 
-**现状**：**编译关已过，真机仍未验证**。编译期改掉了 3 处真实错误（§5.2 有完整记录，
-其中一处证明我原先「已对照 AAR 核实」的判断是错的）；构建环境的 3 个坑（环境块过大、
-符号链接、镜像）也已解决并在 §6.3 写清。
+**现状**：**已在真机跑通**（OnePlus PKX110 / Android 17 / Droidspaces `ubuntu2` 容器）。
+端到端实测 2640×1216 / 41–49fps / 2–4 Mbps / RTT 5–8ms；容器里的 KDE 桌面由
+`kwin_wayland --anland` 渲染进 consumer 的 dma-buf，硬件 H.264 编码后由浏览器解码。
+`EGLImage` 从跨进程 dma-buf 导入**可行**（`errors` 恒 0），§5.3① 的三级预案不需要了。
 
-**接手第一件事**：把 §7 的 APK 装到设备上点亮串流。第一个真正的坎是 `EGLImage` 能否从
-dma-buf 导入（§5.3①，风险最高，不可静态验证，只能上机看日志）。
+**已完成并在真机验证的**：抓帧（含"无 fence"这条路径）、硬件编码、信令与观看页、
+后台/熄屏持续串流（前台服务 + 离屏画布）、连接确定性（候选按观众网段裁剪、
+ICE-TCP、页面自愈重连）。数字与坑都在 [`docs/verification.md`](docs/verification.md)
+§9（首轮）与 §10（后台与确定性）。
+
+**接手第一件事**：读 `docs/verification.md` §9/§10，然后按 §7 装 APK。剩下的功能面
+只有**输入回传**（鼠标/键盘经 DataChannel 回容器）没有实测。
 
 **不要做的事**：
 - 不要凭记忆写 `org.webrtc.*` 的 API —— 用 `tools/javap.py` 对着 AAR 查（§11.1）。

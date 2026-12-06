@@ -212,3 +212,67 @@ route add 10.95.177.9 mask 255.255.255.255 192.168.31.1 if <WLAN-ifindex> metric
 另一个坑：**App 退到后台会被冻结**（`onStop` 主动停流 + 系统冻结），手机自己用
 Chrome 看必然打架——Chrome 到前台，accept 队列积压、监听不 accept。要本地自看
 只能分屏（只触发 `onPause`）。
+
+---
+
+# 10. 后台持续与连接确定性（2026-12-06 晚，第二轮上机）
+
+§9 之后观众端反馈"一直停在等待连接"，且串流一退到后台就没了。这一节记由此
+暴露的两类问题与修法，都在真机上验证过。
+
+## 10.1 后台/熄屏断流
+
+原因：`MainActivity.onStop` 与 `surfaceDestroyed` 都会 `stopNativePipeline()`。
+管线一停，exporter 随之 `onDisplayStopped`，串流消失。观众端看到的就是
+"页面还在、媒体永远不来"，和"手机坏了"无法区分。
+
+修法（commit `3295040`）：
+
+- `StreamingService`：前台服务（`specialUse`）+ 通知栏"停止串流"，让进程不被冻结。
+- 窗口消失时**不拆管线**，而是用 `DiscardSurface`（自建 EGL 线程 + `updateTexImage`）
+  重启管线，把呈现目标换成离屏画布；回到前台再重启一次指回 `SurfaceView`。
+  **必须重启而不是中途换 Surface**：缓冲区集合是启动时和 Surface 绑定的，中途换
+  会让 dequeue 拿到 producer 没在画的一套 buffer，永久卡死。
+- 不能用 libwebrtc 的 `SurfaceTextureHelper` 当丢弃消费者：swap 瞬间
+  `JNISurfaceTextu` 线程 `SIGSEGV`（SEGV_ACCERR），实测必崩。
+
+**最隐蔽的坑**：重启管线 = 新渲染线程，而 EGL context 是 per-thread 的。
+`webrtc_tap.c` 的 `ensure_surface()` 原本只判 `surface != NO_SURFACE && egl_ready`
+就直接 return true，新线程没有 current context，于是每帧 `eglSwapBuffers` 失败：
+`captured` 卡死、`errors` 每帧 +1、**`skipped` 却是 0**（这条分支不计入跳过）。
+只看 `skipped` 会误判成一切正常。修法是每次 capture 前校验
+`eglGetCurrentContext() != tap->ctx` 就 `eglMakeCurrent`。
+
+实测（40–50s 一轮，中途按 HOME + 熄屏）：
+
+```
+前台 captured=208  ->  HOME + 熄屏  ->  14s 后 captured=1132  skipped=0 errors=0
+观众端 50s 全程 connected  2400 帧 / 48fps / 2.6 Mbps / PLI 0 / NACK 0
+回到前台：Linux 桌面正常镜像回来（截图确认）
+```
+
+## 10.2 "概率性连不上"
+
+手机同时有 `wlan0`、蜂窝、容器网桥。libwebrtc 把**每张网卡**的 host 候选都写进
+answer，浏览器可能坐在一条根本不可路由的候选上一直等；默认网络若是蜂窝，候选
+甚至只有运营商内网 IP，从 LAN 永远连不上。
+
+| 改动 | 作用 |
+|---|---|
+| `SdpCandidates.onlyTheViewerSubnet()` | answer 只留与观众来源同 /24 的 host 候选；srflx/relay 不动；全被裁掉时 fail open 返回原文 |
+| `tcpCandidatePolicy = ENABLED` | UDP 被代理/TUN/VPN 丢弃时的唯一退路 |
+| `candidateNetworkPolicy = LOW_COST` | 优先 Wi-Fi/以太网，别把运营商 IP 塞进 SDP |
+| `/api/info` + 页面提示 | 返回这条连接的 `local`（手机侧可达地址）、`remote`、`streaming` |
+| 页面自动退避重连 5 次 + 秒数计时 | 不再静默卡住，失败会说出原因 |
+
+判断链路是否真的通，别只看 TCP：**拿一个必然关闭的端口做对照**。这台 PC 上
+Clash TUN 会把任意端口都"连上"，`Test-NetConnection` 全是假阳性。
+
+## 10.3 仍然存在的限制
+
+- 后台串流期间手机屏幕不镜像（管线画在离屏画布上），回前台自动恢复。
+- 观众端与手机不在同一 /24 时，候选裁剪会 fail open（回到"广播全部候选"）。
+- 单 consumer：App 的镜像与串流共用一条 anland 会话，新 offer 会按"一屏一编码器"
+  拆掉旧连接，所以别指望同时开两个 viewer。
+- 前台服务只保证进程不被冻结；系统极端省电策略下仍可能被杀，此时页面会显示
+  "无法连接手机：串流可能已关闭"。

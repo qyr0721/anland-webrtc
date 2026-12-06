@@ -74,12 +74,15 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
 
 ## 下一步（按优先级）
 
-1. **上机点亮串流**（唯一真卡点）：装 APK → 设置里开「WebRTC 串流」→ 浏览器开地址。
+0. **已在真机跑通**，先读 [`docs/verification.md`](docs/verification.md) §9（首轮：
+   抓帧/编码/信令全通，`EGLImage` 导入跨进程 dma-buf **可行**）与 §10（后台/熄屏
+   持续串流、连接确定性）。实测 2640×1216 / 41–49fps / 2–4 Mbps。
+   装 APK 后开「WebRTC 串流」，页面会自己显示**手机侧可达地址**与串流状态；
+   卡住时先看页面提示，再看日志：
    ```bash
-   adb logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandWebRtcInput
+   adb logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandRtcSink AnlandRtcService
    ```
-   `webrtc_tap` 的 `errors` 计数在涨 = dma-buf 导入被 gralloc 拒绝 → 按 `HANDOFF.md`
-   §5.3① 的三级预案走（先加 lock 再导入 → 退回 CPU 拷贝 → 改 Surface usage）。
+1. **输入回传实测**（唯一没有上机验证的功能面）：鼠标/键盘经 DataChannel 回容器。
 2. **虚拟屏 / headless sink**（Droidspaces + Sunshine 方向，**已按源码重写成稿**）：
    先读 [`docs/droidspaces-gpu-and-anland.md`](docs/droidspaces-gpu-and-anland.md)
    （Droidspaces v7.3.0 源码级核对），再读
