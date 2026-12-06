@@ -106,8 +106,7 @@ final class ViewerNetwork {
             return sdp;
         String[] lines = sdp.split("\n", -1);
         StringBuilder out = new StringBuilder(sdp.length());
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+        for (String line : lines) {
             if (line.startsWith("a=candidate:") && line.contains(" typ host ")) {
                 String[] parts = line.split(" ");
                 if (parts.length >= 6) {
@@ -120,12 +119,14 @@ final class ViewerNetwork {
             } else {
                 out.append(line);
             }
-            // split(-1) leaves a trailing empty element; a final newline was
-            // already represented by the separator before it.
-            if (i < lines.length - 1)
-                out.append('\n');
+            out.append('\n');
         }
-        return out.toString();
+        String result = out.toString();
+        // split(-1) kept the trailing empty element; drop the extra newline it
+        // reintroduced.
+        if (sdp.endsWith("\n") && result.endsWith("\n\n"))
+            result = result.substring(0, result.length() - 1);
+        return result;
     }
 
     private static byte[] ipv4(String host) {

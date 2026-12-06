@@ -67,8 +67,7 @@ final class WebRtcExporter implements SignalingServer.Answerer {
 
     private final Context context;
     private final Native target;
-    /** Effective frame rate: the configured value, stepped down when the
-     * encode size is too large for it. */
+    /** Effective frame rate, stepped down for large pictures. */
     private int fps;
     private final int bitrateKbps;
 
@@ -82,13 +81,8 @@ final class WebRtcExporter implements SignalingServer.Answerer {
      * pipeline is pointed here instead of being torn down, so the producer and
      * the tap keep running at full size. */
     private DiscardSurface discard;
-    /** Host addresses advertised in the last answer: what the viewer will try. */
-    private volatile java.util.List<String> candidateHosts = java.util.Collections.emptyList();
-    /** Everything libwebrtc gathered, before pruning: if the viewer's subnet is
-     * absent here, no media path can exist whatever the viewer does. */
-    private volatile java.util.List<String> candidateHostsAll = java.util.Collections.emptyList();
     /** Address of the network the viewer reached us on; SDP host candidates are
-     * rewritten to it so the browser does not try a different interface. */
+     * rewritten to it. */
     private volatile String boundAddress;
     private DisplayCapturer capturer;
     private VideoSource videoSource;
@@ -142,19 +136,6 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         return discard != null ? discard.surface() : null;
     }
 
-    java.util.List<String> candidateHosts() {
-        return candidateHosts;
-    }
-
-    java.util.List<String> candidateHostsAll() {
-        return candidateHostsAll;
-    }
-
-    /** {width, height} of what the encoder is currently fed. */
-    synchronized int[] encodeGeometry() {
-        return encodeSize();
-    }
-
     SignalingServer server() {
         return server;
     }
@@ -164,23 +145,12 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             return;
 
         if (!factoryInitialized) {
+            AllNetworksDetector.install(context);
             // Once per process: libwebrtc's global initialisation is not
             // reference counted, and a second call after a stop would leak.
-            //
-            // The field trial is what makes a multi-homed phone usable: by
-            // default libwebrtc binds every ICE socket to Android's *default*
-            // network, so a phone that is on Wi-Fi and also reachable on a
-            // second interface (hotspot, Wi-Fi Direct, tether) only advertises
-            // the first one. A viewer on the other subnet then gets an SDP with
-            // no candidate it can reach -- the page loads, the media never does,
-            // and nothing in the logs says why. Turning the binding off makes it
-            // gather host candidates on every interface. Other trials are left
-            // at their defaults.
-            String fieldTrials = "WebRTC-BindUsingDefaultNetwork/Disabled/";
             PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
                             .setEnableInternalTracer(false)
-                            .setFieldTrials(fieldTrials)
                             .createInitializationOptions());
             factoryInitialized = true;
         }
@@ -199,9 +169,8 @@ final class WebRtcExporter implements SignalingServer.Answerer {
                 .setVideoDecoderFactory(decoders)
                 .createPeerConnectionFactory();
 
-        final int[] encode = encodeSize();
-        final int captureWidth = encode[0];
-        final int captureHeight = encode[1];
+        final int captureWidth = surfaceWidth();
+        final int captureHeight = surfaceHeight();
         helper = SurfaceTextureHelper.create("anland-capture", eglBase.getEglBaseContext());
         SurfaceTexture texture = helper.getSurfaceTexture();
         if (texture == null)
@@ -217,9 +186,6 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         // helper.startListening, which is where the tap's presented buffers
         // become VideoFrames.
         capturer.initialize(helper, context, videoSource.getCapturerObserver());
-        // The encode size decides the frame budget: asking for 60fps at a size
-        // the phone cannot encode makes both look bad. Keep the caller's value
-        // as an upper bound and step down when the picture is large.
         this.fps = Math.min(fps, (captureWidth >= 1600 || captureHeight >= 1600) ? 30 : 60);
         capturer.startCapture(captureWidth, captureHeight, this.fps);
         target.attachWebRtcSurface(surface, captureWidth, captureHeight, this.fps);
@@ -227,7 +193,7 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         // Same size as the capture surface, so a swap to it does not change what
         // the producer renders: only where the result is presented.
         discard = new DiscardSurface();
-        discard.start(surfaceWidth(), surfaceHeight());
+        discard.start(captureWidth, captureHeight);
         // Gate first: the tap must not start presenting into a Surface whose
         // frames nobody consumes yet.
         target.setWebRtcCaptureEnabled(false);
@@ -247,38 +213,23 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         Log.i(TAG, "exporter started at " + captureWidth + "x" + captureHeight + "@" + this.fps);
     }
 
-    /** The size the encoder should receive: the buffer rotated onto the screen. */
+    /** The size the encoder should receive: rotated onto the screen, then
+     * capped at 1920 on the long edge. 2640x1216 at 60fps overloaded the phone's
+     * encoder; 1920x884 has one fifth the pixels and looks the same on a LAN. */
     private int surfaceWidth() {
-        return (turns & 1) == 1 ? height : width;
+        int w = (turns & 1) == 1 ? height : width;
+        int h = (turns & 1) == 1 ? width : height;
+        if (Math.max(w, h) <= 1920) return w;
+        float scale = 1920f / Math.max(w, h);
+        return Math.round(w * scale / 2) * 2;
     }
 
     private int surfaceHeight() {
-        return (turns & 1) == 1 ? width : height;
-    }
-
-    /** Longest side handed to the encoder.
-     *
-     * <p>A 2640x1216 desktop at the panel rate is ~2.5x the pixels of 1080p, and
-     * the phone cannot encode it fast enough: the viewer then sees stutter, not
-     * detail -- it is looking at a six-inch screen. Capping the long side keeps
-     * the aspect, cuts the GPU blit and the encoder load, and is invisible at
-     * viewing size. Raise it if the target is a tablet or a TV.</p> */
-    static final int MAX_ENCODE_LONG_SIDE = 1920;
-
-    /** Rotated geometry, scaled to fit {@link #MAX_ENCODE_LONG_SIDE}, even-sided
-     * (H.264 needs even dimensions for chroma). */
-    private int[] encodeSize() {
-        int w = surfaceWidth();
-        int h = surfaceHeight();
-        int longSide = Math.max(w, h);
-        if (longSide > MAX_ENCODE_LONG_SIDE) {
-            double scale = (double) MAX_ENCODE_LONG_SIDE / longSide;
-            w = (int) Math.round(w * scale);
-            h = (int) Math.round(h * scale);
-        }
-        w &= ~1;
-        h &= ~1;
-        return new int[]{ Math.max(2, w), Math.max(2, h) };
+        int w = (turns & 1) == 1 ? height : width;
+        int h = (turns & 1) == 1 ? width : height;
+        if (Math.max(w, h) <= 1920) return h;
+        float scale = 1920f / Math.max(w, h);
+        return Math.round(h * scale / 2) * 2;
     }
 
     /** Follow a rotation or a resolution change: the capture Surface is sized
@@ -291,9 +242,8 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         this.width = width;
         this.height = height;
         this.turns = turns;
-        int[] encode = encodeSize();
-        capturer.updateGeometry(encode[0], encode[1]);
-        target.attachWebRtcSurface(capturer.surface(), encode[0], encode[1], fps);
+        capturer.updateGeometry(surfaceWidth(), surfaceHeight());
+        target.attachWebRtcSurface(capturer.surface(), surfaceWidth(), surfaceHeight(), fps);
         RemoteInput current = input;
         if (current != null)
             current.setGeometry(width, height, turns);
@@ -304,10 +254,6 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         if (!started)
             return;
         started = false;
-        // Release the per-viewer network binding: the app is a normal Wi-Fi
-        // client again once streaming stops.
-        ViewerNetwork.unbind(context);
-        boundAddress = null;
         if (server != null) {
             server.stop();
             server = null;
@@ -366,14 +312,6 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             // app applies to its own display exporters.
             disposeConnectionLocked();
 
-            // The viewer may be on a network Android does not consider "Internet"
-            // (a phone hotspot with no uplink is LOCAL_NETWORK). libwebrtc would
-            // never gather a candidate there, so pin the process to that network
-            // *before* the ICE sockets are created and rewrite the host
-            // candidates to the address we actually bound to.
-            ViewerNetwork.Binding binding = ViewerNetwork.bind(context, viewerHost);
-            boundAddress = binding == null ? null : binding.address;
-
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(
                     Collections.<PeerConnection.IceServer>emptyList());
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
@@ -389,7 +327,8 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             // Prefer Wi-Fi/Ethernet over cellular: a carrier address in the SDP is
             // not reachable from the viewer's LAN, and the browser sitting on that
             // pair is the classic "waiting for connection" hang.
-            config.candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.LOW_COST;
+            // ALL: with the process bound to the viewer's network, restricting
+            // candidates by Android's classification drops the bound interface.
 
             PeerConnection connection = factory.createPeerConnection(config, observer);
             if (connection == null)
@@ -417,13 +356,9 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             SessionDescription local = connection.getLocalDescription();
             if (local == null || local.description == null)
                 throw new IOException("no local description after gathering");
-            String rewritten = ViewerNetwork.rewriteCandidates(local.description, boundAddress);
-            candidateHostsAll = SdpCandidates.hostAddresses(rewritten);
-            String pruned = SdpCandidates.onlyTheViewerSubnet(rewritten, viewerHost);
-            candidateHosts = SdpCandidates.hostAddresses(pruned);
+            String pruned = SdpCandidates.onlyTheViewerSubnet(local.description, viewerHost);
             Log.i(TAG, "answered offer, " + local.description.length() + " bytes of SDP"
-                    + (boundAddress != null ? " bound=" + boundAddress : "")
-                    + (pruned.length() == rewritten.length() ? "" : " (pruned)"));
+                    + (pruned.length() == local.description.length() ? "" : " (pruned)"));
             return pruned;
         }
     }

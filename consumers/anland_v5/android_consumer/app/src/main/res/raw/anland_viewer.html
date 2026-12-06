@@ -75,6 +75,7 @@ var gateInfo = document.getElementById("gateInfo");
 var hud = document.getElementById("hud");
 var statEl = document.getElementById("stat");
 var pc = null, dc = null, statsTimer = null;
+var lastInfo = null;
 var attempt = 0, retryTimer = null, tickTimer = null;
 
 /* Browser code -> Linux evdev keycode. The producer feeds these to libinput,
@@ -209,6 +210,27 @@ async function connect() {
   await connection.setLocalDescription(offer);
   await waitIceGathering(connection);
 
+  /* Edge/Chrome replace local host candidates with a .local mDNS name. The
+   * phone cannot resolve that name while it is acting as a hotspot's DNS
+   * server, so ICE never gets a pair and the viewer sits at "checking"
+   * forever. /api/info already told us the real LAN address this browser
+   * reached the phone from -- put it back into our own candidate lines. */
+  if (!lastInfo) { try { await loadInfo(); } catch (e) {} }
+  var myIp = (lastInfo && lastInfo.remote) ? lastInfo.remote.trim() : null;
+  var sdp = connection.localDescription.sdp;
+  if (myIp && /^\d+\.\d+\.\d+\.\d+$/.test(myIp)) {
+    sdp = sdp.split("\n").map(function (line) {
+      if (!line.startsWith("a=candidate:") || line.indexOf(" typ host ") < 0)
+        return line;
+      var parts = line.split(" ");
+      if (parts.length < 6 || parts[4].indexOf(".local") < 0)
+        return line;
+      parts[4] = myIp;
+      return parts.join(" ");
+    }).join("\n");
+    console.log("offer candidates rewritten to " + myIp);
+  }
+
   var response;
   try {
     response = await fetch("/api/offer?token=" + encodeURIComponent(token), {
@@ -216,7 +238,7 @@ async function connect() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         type: connection.localDescription.type,
-        sdp: connection.localDescription.sdp
+        sdp: sdp
       })
     });
   } catch (e) {
@@ -429,6 +451,7 @@ async function loadInfo() {
     var r = await fetch("/api/info?token=" + encodeURIComponent(token));
     if (!r.ok) return;
     var info = await r.json();
+    lastInfo = info;
     var lines = [];
     if (info.streaming === false)
       lines.push("手机上串流没有在跑：先在 anland 里打开「以 WebRTC 方式串流此桌面」");

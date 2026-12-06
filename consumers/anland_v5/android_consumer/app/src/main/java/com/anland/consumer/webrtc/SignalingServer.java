@@ -5,7 +5,6 @@ import android.util.Log;
 
 import com.anland.consumer.R;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -216,26 +215,8 @@ final class SignalingServer {
                 info.put("port", port);
                 info.put("local", addressOf(client.getLocalAddress()));
                 info.put("remote", addressOf(client.getInetAddress()));
-                if (answerer instanceof WebRtcExporter) {
-                    WebRtcExporter exporter = (WebRtcExporter) answerer;
-                    info.put("streaming", exporter.isRunning());
-                    // What the browser is going to try to reach, and at what size.
-                    // A viewer whose own subnet appears nowhere in this list can
-                    // never connect, and the page can say so instead of spinning.
-                    JSONArray candidates = new JSONArray();
-                    for (String host : exporter.candidateHosts())
-                        candidates.put(host);
-                    info.put("candidates", candidates);
-                    JSONArray gathered = new JSONArray();
-                    for (String host : exporter.candidateHostsAll())
-                        gathered.put(host);
-                    info.put("gathered", gathered);
-                    int[] geometry = exporter.encodeGeometry();
-                    info.put("width", geometry[0]);
-                    info.put("height", geometry[1]);
-                } else {
-                    info.put("streaming", false);
-                }
+                info.put("streaming", answerer instanceof WebRtcExporter
+                        && ((WebRtcExporter) answerer).isRunning());
                 respond(out, 200, "application/json", info.toString().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/api/offer".equals(path)) {
                 byte[] body = readBody(in, contentLength);
