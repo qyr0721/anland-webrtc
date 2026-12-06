@@ -42,23 +42,35 @@ final class RemoteInput implements DataChannel.Observer {
     private volatile int frameWidth;
     private volatile int frameHeight;
     private volatile int turns;
+    /* The surface the viewer's frame is. The desktop is fitted inside it, so
+     * the frame carries letterbox bars and a click on the desktop's left edge
+     * arrives at the frame's left edge -- a whole bar's width away from where
+     * the user aimed. Zero until capture reports a size, in which case the
+     * mapping stays the old, bar-less one. */
+    private volatile int surfaceWidth;
+    private volatile int surfaceHeight;
     private volatile boolean closed;
 
-    RemoteInput(Native target, int frameWidth, int frameHeight, int turns) {
+    RemoteInput(Native target, int frameWidth, int frameHeight, int turns,
+                int surfaceWidth, int surfaceHeight) {
         this.target = target;
         this.frameWidth = frameWidth;
         this.frameHeight = frameHeight;
         this.turns = turns & 3;
+        this.surfaceWidth = surfaceWidth;
+        this.surfaceHeight = surfaceHeight;
         thread = new HandlerThread("anland-rtc-input");
         thread.start();
         handler = new Handler(thread.getLooper());
     }
 
-    void setGeometry(int width, int height, int turns) {
+    void setGeometry(int width, int height, int turns, int surfaceWidth, int surfaceHeight) {
         if (width > 0 && height > 0) {
             frameWidth = width;
             frameHeight = height;
             this.turns = turns & 3;
+            this.surfaceWidth = surfaceWidth;
+            this.surfaceHeight = surfaceHeight;
         }
     }
 
@@ -111,6 +123,22 @@ final class RemoteInput implements DataChannel.Observer {
     private void apply(JSONObject event) {
         if (closed)
             return;
+        // A viewer can open its channel before the first frame has been
+        // presented, and until then the tap has no geometry to report -- the
+        // constructor's copy would be zeros and every click would miss. Ask
+        // again on the first event that arrives, and stop asking once it
+        // answers.
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) {
+            int[] surface = target.webRtcSurfaceSize();
+            if (surface.length >= 4 && surface[0] > 0 && surface[1] > 0) {
+                surfaceWidth = surface[0];
+                surfaceHeight = surface[1];
+                if (surface[2] > 0 && surface[3] > 0) {
+                    frameWidth = surface[2];
+                    frameHeight = surface[3];
+                }
+            }
+        }
         String type = event.optString("t");
         try {
             if ("touch".equals(type)) {
@@ -119,6 +147,12 @@ final class RemoteInput implements DataChannel.Observer {
                 int action = event.optInt("a", 2);
                 int id = event.optInt("id", 0);
                 float[] point = toBuffer(event.optDouble("x", 0), event.optDouble("y", 0));
+                // Moves arrive by the hundred; presses are rare and are the only
+                // ones where "did the click land where I aimed" is answerable
+                // from a log line.
+                if (action != 2)
+                    Log.i(TAG, "touch a=" + action + " -> " + Math.round(point[0]) + ","
+                            + Math.round(point[1]) + " of " + bufferWidth() + "x" + bufferHeight());
                 target.sendTouch(action, point[0], point[1], id);
                 target.sendTouchFrame();
             } else if ("wheel".equals(type)) {
@@ -151,16 +185,39 @@ final class RemoteInput implements DataChannel.Observer {
     }
 
     /**
-     * Viewer coordinates to buffer coordinates.
+     * Viewer coordinates to desktop coordinates.
      *
-     * <p>The viewer sees the rotated image, the producer writes into the
-     * unrotated buffer, so the normalised point has to be turned back before it
-     * is scaled. Without this a portrait phone would deliver every tap to the
-     * wrong place -- and taps are the only input that matters on a phone.</p>
+     * <p>Two conversions, in this order. First undo the letterbox: the frame the
+     * viewer sees is the capture surface, and the desktop is fitted inside it,
+     * so the frame's edges are bars and the desktop's edges are inset -- a
+     * click at the frame's left edge has to become the desktop's left edge, not
+     * a point 13% into it. Then undo the rotation: the fit was computed on the
+     * rotated desktop, the producer wants unrotated pixels.</p>
      */
     private float[] toBuffer(double nx, double ny) {
         double x = Math.max(0.0, Math.min(1.0, nx));
         double y = Math.max(0.0, Math.min(1.0, ny));
+        // frameWidth/Height are the desktop as the blit fitted it (rotated);
+        // surfaceWidth/Height are the surface it was fitted into.
+        int sw = surfaceWidth;
+        int sh = surfaceHeight;
+        if (sw > 0 && sh > 0 && frameWidth > 0 && frameHeight > 0) {
+            double fitW = sw;
+            double fitH = sh;
+            if ((long) sw * frameHeight <= (long) sh * frameWidth) {
+                fitH = (double) sw * frameHeight / frameWidth;
+            } else {
+                fitW = (double) sh * frameWidth / frameHeight;
+            }
+            if (fitW > 0 && fitH > 0) {
+                double offsetX = (sw - fitW) / 2.0;
+                double offsetY = (sh - fitH) / 2.0;
+                x = (x * sw - offsetX) / fitW;
+                y = (y * sh - offsetY) / fitH;
+                x = Math.max(0.0, Math.min(1.0, x));
+                y = Math.max(0.0, Math.min(1.0, y));
+            }
+        }
         switch (turns) {
             case 1: {
                 double bx = y;
@@ -183,6 +240,16 @@ final class RemoteInput implements DataChannel.Observer {
             default:
                 break;
         }
-        return new float[]{(float) (x * frameWidth), (float) (y * frameHeight)};
+        int bufferWidth = (turns & 1) == 1 ? frameHeight : frameWidth;
+        int bufferHeight = (turns & 1) == 1 ? frameWidth : frameHeight;
+        return new float[]{(float) (x * bufferWidth), (float) (y * bufferHeight)};
+    }
+
+    /** Desktop pixels, unrotated: the space the producer reads input in. */    private int bufferWidth() {
+        return (turns & 1) == 1 ? frameHeight : frameWidth;
+    }
+
+    private int bufferHeight() {
+        return (turns & 1) == 1 ? frameWidth : frameHeight;
     }
 }

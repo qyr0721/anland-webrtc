@@ -143,6 +143,14 @@ public final class Native {
         return stats != null ? stats : new long[]{0, 0, 0};
     }
 
+    /** {surface width, surface height, desktop width, desktop height}, or zeros
+     * before capture starts. The surface is the frame a viewer receives; the
+     * desktop is what its clicks have to land on. */
+    public synchronized int[] webRtcSurfaceSize() {
+        int[] size = nativeWebRtcSurfaceSize(handle);
+        return size != null && size.length == 4 ? size : new int[]{0, 0, 0, 0};
+    }
+
     // ---- native handle lifecycle + handle-taking entry points ----
 
     private static native long nativeCreate(boolean primary);
@@ -196,4 +204,5 @@ public final class Native {
     private static native void nativeWebRtcSetEnabled(long handle, boolean enabled);
     private static native void nativeWebRtcDetach(long handle);
     private static native long[] nativeWebRtcStats(long handle);
+    private static native int[] nativeWebRtcSurfaceSize(long handle);
 }

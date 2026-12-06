@@ -76,6 +76,12 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
 void webrtc_tap_stats(struct webrtc_tap *tap, uint64_t *captured, uint64_t *skipped,
                       uint64_t *errors);
 
+/* Size of the surface frames are presented into, and of the desktop buffer
+ * fitted inside it. Those are the frame a viewer receives and the space its
+ * clicks have to be mapped back into. Zero before a window is attached. */
+void webrtc_tap_surface_size(struct webrtc_tap *tap, int *width, int *height,
+                             int *content_width, int *content_height);
+
 /* Record a frame the caller refused to hand over (its render fence did not
  * signal in time). The tap never sees those, so it cannot count them itself. */
 void webrtc_tap_note_skip(struct webrtc_tap *tap);

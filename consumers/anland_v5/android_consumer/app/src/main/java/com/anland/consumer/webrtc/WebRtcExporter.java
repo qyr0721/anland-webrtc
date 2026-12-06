@@ -258,6 +258,19 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         return Math.round(h * scale / 2) * 2;
     }
 
+    /* Input arrives normalised against the frame, but the producer reads pixels
+     * of the desktop buffer, and that is neither the view's size nor the
+     * capture surface's. The tap is the only component that knows both, so it
+     * reports them; the view's size is the fallback for the window between
+     * start-up and the first presented frame. */
+    private static int contentWidth(int[] surface, int fallback) {
+        return surface.length >= 4 && surface[2] > 0 ? surface[2] : fallback;
+    }
+
+    private static int contentHeight(int[] surface, int fallback) {
+        return surface.length >= 4 && surface[3] > 0 ? surface[3] : fallback;
+    }
+
     /** Follow a rotation or a resolution change: the capture Surface is sized
      * from the SurfaceTexture, so both sides have to be told together. */
     synchronized void updateGeometry(int width, int height, int turns) {
@@ -271,8 +284,11 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         capturer.updateGeometry(surfaceWidth(), surfaceHeight());
         target.attachWebRtcSurface(capturer.surface(), surfaceWidth(), surfaceHeight(), fps);
         RemoteInput current = input;
-        if (current != null)
-            current.setGeometry(width, height, turns);
+        if (current != null) {
+            int[] surface = target.webRtcSurfaceSize();
+            current.setGeometry(contentWidth(surface, width), contentHeight(surface, height),
+                    turns, surface[0], surface[1]);
+        }
         Log.i(TAG, "capture geometry now " + width + "x" + height + " turns=" + turns);
     }
 
@@ -565,7 +581,11 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             // appears. Whatever it carries goes to the same input records the
             // touch screen produces.
             Log.i(TAG, "input channel " + channel.label());
-            RemoteInput current = new RemoteInput(target, width, height, turns);
+            int[] surface = target.webRtcSurfaceSize();
+            Log.i(TAG, "input geometry surface=" + surface[0] + "x" + surface[1]
+                    + " desktop=" + surface[2] + "x" + surface[3]);
+            RemoteInput current = new RemoteInput(target, contentWidth(surface, width),
+                    contentHeight(surface, height), turns, surface[0], surface[1]);
             input = current;
             channel.registerObserver(current);
             scheduleStats();

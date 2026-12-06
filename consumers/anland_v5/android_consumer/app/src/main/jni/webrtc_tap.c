@@ -634,6 +634,30 @@ void webrtc_tap_stats(struct webrtc_tap *tap, uint64_t *captured, uint64_t *skip
     pthread_mutex_unlock(&tap->lock);
 }
 
+/* The surface the tap actually presents into, plus the desktop buffer it fits
+ * inside. Neither is the size the exporter asked for -- the window is the
+ * view's aspect and the producer renders at the desktop's own mode -- and the
+ * blit fits one inside the other, which means the frame a viewer sees has
+ * letterbox bars. Input mapping has to undo exactly that fit, and this is the
+ * only copy of those numbers that cannot drift away from what the shader did.
+ * The buffer dims are the rotated ones, the same orientation the fit used. */
+void webrtc_tap_surface_size(struct webrtc_tap *tap, int *width, int *height,
+                             int *content_width, int *content_height)
+{
+    if (!tap)
+        return;
+    pthread_mutex_lock(&tap->lock);
+    if (width)
+        *width = tap->surface_w;
+    if (height)
+        *height = tap->surface_h;
+    if (content_width)
+        *content_width = tap->last_src_w;
+    if (content_height)
+        *content_height = tap->last_src_h;
+    pthread_mutex_unlock(&tap->lock);
+}
+
 void webrtc_tap_note_skip(struct webrtc_tap *tap)
 {
     if (!tap)

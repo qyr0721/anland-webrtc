@@ -2050,6 +2050,31 @@ Java_com_anland_consumer_Native_nativeWebRtcStats(
     return out;
 }
 
+/* {surface width, surface height, desktop width, desktop height}. The viewer's
+ * frame is the surface and the desktop is fitted inside it, so the input path
+ * needs both to map a click back onto the desktop instead of onto the
+ * letterbox bars. */
+JNIEXPORT jintArray JNICALL
+Java_com_anland_consumer_Native_nativeWebRtcSurfaceSize(
+    JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    jint values[4] = { 0, 0, 0, 0 };
+    if (s && s->tap) {
+        int width = 0, height = 0, content_width = 0, content_height = 0;
+        webrtc_tap_surface_size(s->tap, &width, &height, &content_width, &content_height);
+        values[0] = (jint)width;
+        values[1] = (jint)height;
+        values[2] = (jint)content_width;
+        values[3] = (jint)content_height;
+    }
+    jintArray out = (*env)->NewIntArray(env, 4);
+    if (out)
+        (*env)->SetIntArrayRegion(env, out, 0, 4, values);
+    return out;
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_anland_consumer_Native_nativeActiveTransportEpoch(
     JNIEnv *env, jclass clazz, jlong handle)
