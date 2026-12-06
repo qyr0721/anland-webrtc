@@ -79,12 +79,25 @@ final class AllNetworksDetector implements NetworkChangeDetector {
             downstream.onConnectionTypeChanged(type);
         }
 
+        private final java.util.Set<Long> announced = new java.util.HashSet<>();
+
         @Override
         public void onNetworkConnect(NetworkInformation info) {
-            downstream.onNetworkConnect(info);
-            for (NetworkInformation extra : localNetworks(context)) {
-                if (extra.handle != info.handle)
-                    downstream.onNetworkConnect(extra);
+            NetworkInformation fixed = fixType(info);
+            downstream.onNetworkConnect(fixed);
+            announced.add(fixed.handle);
+            Log.i(TAG, "connect " + fixed.name + " type=" + fixed.type
+                    + " ips=" + fixed.ipAddresses.length);
+            // Android never sends onNetworkConnect for LOCAL_NETWORK interfaces
+            // (hotspot / tether), but libwebrtc only opens UDP sockets in
+            // response to that callback. Announce them ourselves.
+            for (NetworkInformation local : localNetworks(context)) {
+                if (!announced.contains(local.handle)) {
+                    downstream.onNetworkConnect(local);
+                    announced.add(local.handle);
+                    Log.i(TAG, "connect (local-only) " + local.name + " "
+                            + local.ipAddresses.length + " ips");
+                }
             }
         }
 
@@ -124,13 +137,32 @@ final class AllNetworksDetector implements NetworkChangeDetector {
         List<NetworkInformation> out = new ArrayList<>();
         try {
             List<NetworkInformation> stock = delegate.getActiveNetworkList();
-            if (stock != null)
-                out.addAll(stock);
+            if (stock != null) {
+                for (NetworkInformation ni : stock) {
+                    NetworkInformation fixed = fixType(ni);
+                    out.add(fixed);
+                    Log.i(TAG, "list " + fixed.name + " type=" + fixed.type
+                            + " ips=" + fixed.ipAddresses.length);
+                }
+            }
         } catch (Throwable e) {
             Log.w(TAG, "stock list failed: " + e);
         }
-        out.addAll(localNetworks(context));
         return out;
+    }
+
+    /** Android reports hotspot/tether networks as CONNECTION_UNKNOWN because
+     * their NetworkCapabilities have no transport subtype. libwebrtc refuses to
+     * open UDP sockets on UNKNOWN networks (only loopback + TCP active), so
+     * relabel them as WIFI with the same handle. */
+    private static NetworkInformation fixType(NetworkInformation ni) {
+        if (ni == null || ni.type != ConnectionType.CONNECTION_UNKNOWN)
+            return ni;
+        return new NetworkInformation(ni.name,
+                ConnectionType.CONNECTION_WIFI,
+                ConnectionType.CONNECTION_NONE,
+                ni.handle,
+                ni.ipAddresses);
     }
 
     private static List<NetworkInformation> localNetworks(Context context) {
