@@ -487,4 +487,8 @@
     <string name="projection_extend_stop">Stop extending</string>
     <string name="projection_extend_failed">Could not extend the KWin desktop to the selected display.</string>
     <string name="projection_open_desktop">Open Anland desktop</string>
+    <string name="webrtc_service_channel">Desktop streaming</string>
+    <string name="webrtc_service_title">Anland streaming</string>
+    <string name="webrtc_service_text">The desktop stays streamed while this window is in the background.</string>
+    <string name="webrtc_service_stop">Stop streaming</string>
 </resources>

@@ -5,6 +5,8 @@ import android.util.Log;
 
 import com.anland.consumer.Native;
 
+import android.view.Surface;
+
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -30,9 +32,11 @@ public final class WebRtcStreamManager {
 
     private WebRtcExporter exporter;
     private Native bound;
+    private Context appContext;
     private int width;
     private int height;
     private int turns;
+    private boolean offscreen;
 
     private WebRtcStreamManager() {
     }
@@ -53,6 +57,7 @@ public final class WebRtcStreamManager {
                                                int width, int height, int turns) {
         if (target == null)
             return;
+        appContext = context.getApplicationContext();
         this.width = width;
         this.height = height;
         this.turns = turns;
@@ -73,6 +78,9 @@ public final class WebRtcStreamManager {
             created.start(WebRtcConfig.port(context), WebRtcConfig.token(context));
             exporter = created;
             bound = target;
+            // From here on the stream has to survive the window going away, or a
+            // locked screen would look exactly like a dead phone to the viewer.
+            StreamingService.launch(appContext);
             Log.i(TAG, "streaming " + width + "x" + height + " on port " + created.port());
         } catch (Exception e) {
             Log.e(TAG, "could not start the exporter", e);
@@ -86,6 +94,42 @@ public final class WebRtcStreamManager {
         if (bound != null && bound != target)
             return;
         stopLocked();
+    }
+
+    /** The notification's "stop" action: tear the stream and its pipeline down
+     * even though no window is around to do it. */
+    public synchronized void stopFromNotification() {
+        Native target = bound;
+        stopLocked();
+        if (target != null) {
+            try {
+                target.stop();
+            } catch (Exception e) {
+                Log.w(TAG, "could not stop the background pipeline: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * The Surface a backgrounded pipeline can present into, so the producer and
+     * the tap keep running with no window on screen. Null when there is no
+     * stream or the discard surface could not be built.
+     *
+     * <p>The pipeline cannot simply be re-pointed at it: the buffer set is bound
+     * to a Surface when the pipeline starts, so switching destinations means
+     * starting it again against this Surface. That restart is the caller's job
+     * ({@code MainActivity}), which is where the pipeline is owned.</p>
+     */
+    public synchronized Surface offscreenSurface() {
+        return exporter != null ? exporter.discardSurface() : null;
+    }
+
+    public synchronized void markOffscreen(boolean offscreen) {
+        this.offscreen = offscreen;
+    }
+
+    public synchronized boolean isOffscreen() {
+        return offscreen;
     }
 
     /** Re-read the settings: a toggle or a port change needs a fresh exporter. */
@@ -139,6 +183,7 @@ public final class WebRtcStreamManager {
         if (exporter != null) {
             exporter.stop();
             exporter = null;
+            StreamingService.stop(appContext);
         }
         bound = null;
     }

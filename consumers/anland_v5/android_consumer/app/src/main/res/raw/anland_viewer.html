@@ -17,6 +17,7 @@
   #gate h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: .2px; }
   #gate p { margin: 0; color: #9aa0ad; max-width: 420px; }
   #gate small { color: #6d7380; }
+  #gate small.dim { color: #4f5560; font-size: 11px; line-height: 1.5; white-space: pre-line; }
   button { font: inherit; border-radius: 10px; border: 1px solid #2f3745; background: #1a2029;
     color: #e7e7ea; padding: 9px 16px; cursor: pointer; }
   button:hover { background: #212936; }
@@ -47,6 +48,7 @@
   <p>画面来自手机上的 Linux 桌面，编码走硬件 H.264，由本机浏览器实时解码显示。输入会回传到桌面。</p>
   <button class="primary" id="connect">连接</button>
   <small id="gateMsg"></small>
+  <small id="gateInfo" class="dim"></small>
 </div>
 
 <div id="hud">
@@ -69,9 +71,11 @@ var token = new URLSearchParams(location.search).get("token") || "";
 var video = document.getElementById("video");
 var gate = document.getElementById("gate");
 var gateMsg = document.getElementById("gateMsg");
+var gateInfo = document.getElementById("gateInfo");
 var hud = document.getElementById("hud");
 var statEl = document.getElementById("stat");
 var pc = null, dc = null, statsTimer = null;
+var attempt = 0, retryTimer = null, tickTimer = null;
 
 /* Browser code -> Linux evdev keycode. The producer feeds these to libinput,
  * which adds 8 and hands them to xkb, so this is the space the on-device
@@ -147,14 +151,25 @@ function preferH264(transceiver) {
 }
 
 async function connect() {
-  /* One session per page. The exporter keeps exactly one connection and tears
-   * the old one down when a new offer arrives, so a second connect() here does
-   * not open a second stream -- it kills the working one and leaves this page
-   * talking on a connection the phone has already replaced. The page connects
-   * by itself on load, so a click on "连接" has to be a no-op until then. */
-  if (pc && pc.connectionState !== "failed" && pc.connectionState !== "closed")
+  /* One live session per page: the exporter keeps exactly one connection and
+   * tears the old one down when a new offer arrives, so a second connect() here
+   * would kill the working stream. A dead connection, however, must be
+   * replaceable -- that is what the retry path relies on. */
+  if (pc && pc.connectionState === "connected")
     return;
+  if (pc) {
+    try { pc.close(); } catch (e) { /* already gone */ }
+    pc = null;
+  }
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  stopTick();
+  var startedAt = Date.now();
   setMsg("正在协商…");
+  /* Never look frozen: if the answer takes long, the seconds keep counting. */
+  tickTimer = setInterval(function () {
+    var s = Math.round((Date.now() - startedAt) / 1000);
+    if (s >= 2) setMsg("正在协商… " + s + " 秒");
+  }, 1000);
   var cfg = { iceServers: [], bundlePolicy: "max-bundle" };
   var connection = new RTCPeerConnection(cfg);
   pc = connection;
@@ -174,14 +189,19 @@ async function connect() {
       /* Clear the handshake message: hiding the gate leaves its text in the
        * document, so a stale "正在协商…" or a transient "连接失败" stays
        * readable to anything that inspects the page. */
+      stopTick();
+      attempt = 0;
       setMsg("");
       hud.classList.add("show");
       startStats();
     } else if (state === "failed" || state === "disconnected" || state === "closed") {
       stopStats();
+      stopTick();
       hud.classList.remove("show");
       gate.style.display = "flex";
-      setMsg(state === "failed" ? "连接失败：检查手机与本机是否在同一网络" : "已断开", state === "failed");
+      scheduleRetry(state === "failed"
+        ? "连接失败：手机与本机可能不在同一网络，或本机代理/UDP 拦截了媒体流"
+        : "画面中断");
     }
   };
 
@@ -200,17 +220,48 @@ async function connect() {
       })
     });
   } catch (e) {
-    setMsg("无法连接手机：确认串流已开启", true);
+    stopTick();
+    scheduleRetry("无法连接手机：串流可能已关闭");
     return;
   }
   if (!response.ok) {
-    setMsg(response.status === 403 ? "令牌无效：请重新复制串流地址" : "手机拒绝了这次请求", true);
+    stopTick();
+    if (response.status === 403) {
+      setMsg("令牌无效：请重新打开手机上的串流地址", true);
+      return;
+    }
+    scheduleRetry("手机拒绝了这次请求（HTTP " + response.status + "）");
     return;
   }
   var answer = await response.json();
   await connection.setRemoteDescription(answer);
+  // ICE runs now; the tick stays on until connectionState settles, so a slow
+  // handshake still shows progress instead of a frozen page.
+  dc.onopen = function () { stopTick(); setMsg(""); };
+}
 
-  dc.onopen = function () { setMsg(""); };
+function stopTick() {
+  if (tickTimer) clearInterval(tickTimer);
+  tickTimer = null;
+}
+
+/* Retry with backoff instead of leaving the page on a dead state. A LAN
+ * handshake that fails once usually succeeds on the next attempt: the phone may
+ * still be gathering, or the browser picked a pair that had not settled yet.
+ * After the budget is spent, say something actionable rather than spinning. */
+function scheduleRetry(reason) {
+  if (retryTimer) return;
+  attempt++;
+  if (attempt > 5) {
+    setMsg(reason + "\n已重试 5 次仍未连上。可用下面的地址换个入口，或检查本机代理是否拦截了 UDP。", true);
+    return;
+  }
+  var wait = attempt >= 3 ? 3000 : 1000 * attempt;
+  setMsg(reason + "\n第 " + attempt + " 次重连…", true);
+  retryTimer = setTimeout(function () {
+    retryTimer = null;
+    if (!pc || pc.connectionState !== "connected") connect();
+  }, wait);
 }
 
 function startStats() {
@@ -360,6 +411,28 @@ document.getElementById("connect").addEventListener("click", connect);
 
 /* Reconnect by itself when the page is reloaded with a live session: this is a
  * viewer, not an editor, so asking for a click only gets in the way. */
+/* Ask the phone which of its own addresses answered *this* request. The address
+ * in the URL bar may be one this machine cannot route to -- a phone on Wi-Fi
+ * also has a carrier address and a container bridge -- and then the page just
+ * hangs. gateInfo shows the pair that provably works, so switching is a
+ * copy-paste instead of a guess. */
+async function loadInfo() {
+  try {
+    var r = await fetch("/api/info?token=" + encodeURIComponent(token));
+    if (!r.ok) return;
+    var info = await r.json();
+    var lines = [];
+    if (info.streaming === false)
+      lines.push("手机上串流没有在跑：先在 anland 里打开「以 WebRTC 方式串流此桌面」");
+    if (info.local)
+      lines.push("手机侧可达地址：" + info.local + ":" + info.port);
+    if (info.remote)
+      lines.push("本机连接来自：" + info.remote);
+    gateInfo.textContent = lines.join("\n");
+  } catch (e) { /* diagnostics only, never block the stream */ }
+}
+
+loadInfo();
 if (token) setTimeout(connect, 250);
 </script>
 </body>

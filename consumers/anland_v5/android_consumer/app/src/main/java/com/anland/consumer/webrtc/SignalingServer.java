@@ -42,9 +42,14 @@ final class SignalingServer {
     private static final int MAX_HEADER_BYTES = 16 * 1024;
     private static final int MAX_BODY_BYTES = 512 * 1024;
 
-    /** Turns an offer into an answer. Implemented by the exporter. */
+    /** Turns an offer into an answer. Implemented by the exporter.
+     *
+     * <p>The viewer's address is part of the contract: the answer only advertises
+     * candidates on the network the viewer actually reached us through, so a
+     * phone with a carrier IP, a tether bridge and a Wi-Fi address does not make
+     * the browser gamble on the wrong one.</p> */
     interface Answerer {
-        String answer(String sdp, String type) throws Exception;
+        String answer(String sdp, String type, String viewerHost) throws Exception;
     }
 
     private final Context context;
@@ -54,7 +59,10 @@ final class SignalingServer {
     private volatile ServerSocket serverSocket;
     private Thread acceptThread;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final ExecutorService workers = Executors.newFixedThreadPool(2);
+    // Unbounded pool on purpose: an answer takes seconds (ICE gathering), and a
+    // fixed pool of two let one slow viewer block the next page load -- which
+    // looks exactly like "the phone stopped responding".
+    private final ExecutorService workers = Executors.newCachedThreadPool();
     private volatile byte[] page;
 
     SignalingServer(Context context, int port, String token, Answerer answerer) {
@@ -109,6 +117,16 @@ final class SignalingServer {
             acceptThread = null;
         }
         workers.shutdownNow();
+    }
+
+    /** Bare address text, no scope id and no leading slash: this goes into JSON
+     * and into SDP matching. */
+    private static String addressOf(java.net.InetAddress address) {
+        if (address == null)
+            return "";
+        String host = address.getHostAddress();
+        int scope = host.indexOf('%');
+        return scope < 0 ? host : host.substring(0, scope);
     }
 
     private void acceptLoop() {
@@ -188,9 +206,17 @@ final class SignalingServer {
             if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
                 respond(out, 200, "text/html; charset=utf-8", page());
             } else if ("GET".equals(method) && "/api/info".equals(path)) {
+                // The local end of *this* connection is the phone address that is
+                // provably reachable from the viewer -- whatever it typed may have
+                // been one of the other interfaces. Handing it back lets the page
+                // tell the user which link to use instead of leaving them guessing.
                 JSONObject info = new JSONObject();
                 info.put("app", "anland-webrtc");
                 info.put("port", port);
+                info.put("local", addressOf(client.getLocalAddress()));
+                info.put("remote", addressOf(client.getInetAddress()));
+                info.put("streaming", answerer instanceof WebRtcExporter
+                        && ((WebRtcExporter) answerer).isRunning());
                 respond(out, 200, "application/json", info.toString().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/api/offer".equals(path)) {
                 byte[] body = readBody(in, contentLength);
@@ -207,7 +233,7 @@ final class SignalingServer {
                 }
                 String answer;
                 try {
-                    answer = answerer.answer(sdp, type);
+                    answer = answerer.answer(sdp, type, addressOf(client.getInetAddress()));
                 } catch (Exception e) {
                     Log.e(TAG, "offer failed", e);
                     JSONObject error = new JSONObject();

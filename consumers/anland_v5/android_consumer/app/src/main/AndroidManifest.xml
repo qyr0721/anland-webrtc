@@ -53,6 +53,15 @@
                 android:value="Keeps the Linux desktop visible on a connected external display while the Android controller is in the background" />
         </service>
 
+        <service
+            android:name=".webrtc.StreamingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the WebRTC desktop stream running while the controller window is in the background, so the viewer is not disconnected by a locked screen" />
+        </service>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

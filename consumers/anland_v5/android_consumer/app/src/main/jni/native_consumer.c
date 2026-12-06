@@ -2016,6 +2016,7 @@ Java_com_anland_consumer_Native_nativeWebRtcDetach(
     webrtc_tap_set_window(s->tap, NULL, 0, 0);
 }
 
+
 /* Capture counters for the exporter's periodic line: what the tap did is the
  * only honest answer to "is the stream actually moving". */
 JNIEXPORT jlongArray JNICALL

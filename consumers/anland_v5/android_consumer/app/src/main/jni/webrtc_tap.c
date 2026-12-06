@@ -325,8 +325,20 @@ static bool ensure_surface(struct webrtc_tap *tap)
     }
     if (!tap->window)
         return false;
-    if (tap->surface != EGL_NO_SURFACE && tap->egl_ready)
+    if (tap->surface != EGL_NO_SURFACE && tap->egl_ready) {
+        /* EGL contexts are per-thread. The pipeline can be restarted (the window
+         * going away and coming back) and that start is a new render thread, so
+         * the context has to be made current again on whichever thread is
+         * presenting -- otherwise glDraw and eglSwapBuffers fail on every frame
+         * while the counters stay otherwise clean. */
+        if (eglGetCurrentContext() != tap->ctx &&
+            !eglMakeCurrent(tap->dpy, tap->surface, tap->surface, tap->ctx)) {
+            LOGE("eglMakeCurrent on the render thread failed: 0x%x", eglGetError());
+            teardown_surface(tap);
+            return false;
+        }
         return true;
+    }
 
     if (!ensure_egl(tap))
         return false;

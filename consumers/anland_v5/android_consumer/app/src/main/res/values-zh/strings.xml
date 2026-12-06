@@ -471,4 +471,8 @@
     <string name="projection_extend_stop">停止扩展</string>
     <string name="projection_extend_failed">无法将 KWin 桌面扩展到所选显示器。</string>
     <string name="projection_open_desktop">进入 Anland 桌面</string>
+    <string name="webrtc_service_channel">桌面串流</string>
+    <string name="webrtc_service_title">Anland 串流进行中</string>
+    <string name="webrtc_service_text">窗口退到后台或熄屏时，桌面仍然在串流。</string>
+    <string name="webrtc_service_stop">停止串流</string>
 </resources>

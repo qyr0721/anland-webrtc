@@ -76,6 +76,10 @@ final class WebRtcExporter implements SignalingServer.Answerer {
     private EglBase eglBase;
     private PeerConnectionFactory factory;
     private SurfaceTextureHelper helper;
+    /* A discard-only SurfaceTexture: when the window goes away the display
+     * pipeline is pointed here instead of being torn down, so the producer and
+     * the tap keep running at full size. */
+    private DiscardSurface discard;
     private DisplayCapturer capturer;
     private VideoSource videoSource;
     private VideoTrack videoTrack;
@@ -115,6 +119,17 @@ final class WebRtcExporter implements SignalingServer.Answerer {
 
     int port() {
         return server != null ? server.port() : -1;
+    }
+
+    /** True while the pipeline, the encoder and the signalling are all up. */
+    boolean isRunning() {
+        return started;
+    }
+
+    /** The discard Surface a backgrounded pipeline can keep presenting into.
+     * Null before start. */
+    Surface discardSurface() {
+        return discard != null ? discard.surface() : null;
     }
 
     SignalingServer server() {
@@ -168,6 +183,11 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         capturer.initialize(helper, context, videoSource.getCapturerObserver());
         capturer.startCapture(captureWidth, captureHeight, fps);
         target.attachWebRtcSurface(surface, captureWidth, captureHeight, fps);
+
+        // Same size as the capture surface, so a swap to it does not change what
+        // the producer renders: only where the result is presented.
+        discard = new DiscardSurface();
+        discard.start(captureWidth, captureHeight);
         // Gate first: the tap must not start presenting into a Surface whose
         // frames nobody consumes yet.
         target.setWebRtcCaptureEnabled(false);
@@ -240,6 +260,10 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             helper.dispose();
             helper = null;
         }
+        if (discard != null) {
+            discard.stop();
+            discard = null;
+        }
         if (videoTrack != null) {
             videoTrack.dispose();
             videoTrack = null;
@@ -263,7 +287,7 @@ final class WebRtcExporter implements SignalingServer.Answerer {
     // ---- offer / answer ----
 
     @Override
-    public String answer(String sdp, String type) throws Exception {
+    public String answer(String sdp, String type, String viewerHost) throws Exception {
         if (!started || factory == null)
             throw new IOException("exporter is not running");
         synchronized (offerLock) {
@@ -279,6 +303,15 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
             config.continualGatheringPolicy =
                     PeerConnection.ContinualGatheringPolicy.GATHER_ONCE;
+            // UDP is the fast path, but a phone on a VPN, a corporate network or a
+            // machine with a transparent proxy/TUN can drop it outright. TCP
+            // candidates cost nothing when unused and are the only way such a
+            // viewer ever connects.
+            config.tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED;
+            // Prefer Wi-Fi/Ethernet over cellular: a carrier address in the SDP is
+            // not reachable from the viewer's LAN, and the browser sitting on that
+            // pair is the classic "waiting for connection" hang.
+            config.candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.LOW_COST;
 
             PeerConnection connection = factory.createPeerConnection(config, observer);
             if (connection == null)
@@ -306,8 +339,10 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             SessionDescription local = connection.getLocalDescription();
             if (local == null || local.description == null)
                 throw new IOException("no local description after gathering");
-            Log.i(TAG, "answered offer, " + local.description.length() + " bytes of SDP");
-            return local.description;
+            String pruned = SdpCandidates.onlyTheViewerSubnet(local.description, viewerHost);
+            Log.i(TAG, "answered offer, " + local.description.length() + " bytes of SDP"
+                    + (pruned.length() == local.description.length() ? "" : " (pruned)"));
+            return pruned;
         }
     }
 

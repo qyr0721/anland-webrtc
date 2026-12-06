@@ -2464,7 +2464,12 @@ public class MainActivity extends Activity
         if (dm != null)
             dm.unregisterDisplayListener(displayListener);
         if (!projecting() && extendedDesktopSurface == null) {
-            stopNativePipeline();
+            // A live WebRTC stream owns its own capture Surface, so the pipeline
+            // has to outlive the window: it is restarted against a discard
+            // surface instead of being torn down, or a locked screen looks like
+            // a dead phone to the viewer.
+            if (!switchToOffscreen())
+                stopNativePipeline();
             abandonMediaAudioFocus();
         }
     }
@@ -2618,6 +2623,15 @@ public class MainActivity extends Activity
         updateDisplayRotation();
         ensurePointerPosition();
         surfaceReady = true;
+        // Coming back from the background: the pipeline is still running, but it
+        // is presenting into the discard surface, so restart it against the
+        // window that just appeared.
+        if (WebRtcStreamManager.get().isStreaming() && WebRtcStreamManager.get().isOffscreen()) {
+            WebRtcStreamManager.get().markOffscreen(false);
+            Log.i(TAG, "switching the pipeline back on screen");
+            reconnectOutput(holder.getSurface(), getDisplay(), width, height, -1);
+            return;
+        }
         scheduleReconnect();
         scheduleAutomaticImmersiveEntry();
 
@@ -2643,8 +2657,38 @@ public class MainActivity extends Activity
             releaseScreenTouches();
         }
         releasePointerCapture(false);
-        if (!projecting() && extendedDesktopSurface == null)
-            stopNativePipeline();
+        if (!projecting() && extendedDesktopSurface == null) {
+            if (!switchToOffscreen())
+                stopNativePipeline();
+        }
+    }
+
+    /**
+     * The window is going away but a WebRTC stream is live: restart the pipeline
+     * against the exporter's discard surface so the producer, the encoder and
+     * the capture tap keep running.
+     *
+     * <p>Restart, not re-point: the buffer set is bound to a Surface when the
+     * pipeline starts, so swapping the destination underneath a running pipeline
+     * makes dequeue hand back buffers the producer is not drawing into. The tap
+     * survives the restart -- it is attached to the Native handle, not to the
+     * pipeline.</p>
+     *
+     * @return false when there is nothing to keep alive, so the caller falls
+     *         back to stopping normally.
+     */
+    private boolean switchToOffscreen() {
+        if (!WebRtcStreamManager.get().isStreaming() || mNative == null)
+            return false;
+        Surface sink = WebRtcStreamManager.get().offscreenSurface();
+        if (sink == null || !sink.isValid())
+            return false;
+        if (WebRtcStreamManager.get().isOffscreen())
+            return true;
+        Log.i(TAG, "switching the pipeline to the discard surface");
+        WebRtcStreamManager.get().markOffscreen(true);
+        reconnectOutput(sink, getDisplay(), viewWidth, viewHeight, -1);
+        return true;
     }
 
     @Override
