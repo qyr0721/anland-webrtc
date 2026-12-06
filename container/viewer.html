@@ -1,29 +1,132 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>anland container RTC</title>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>anland container RTC</title>
 <style>
-body{background:#111;color:#ddd;font:14px sans-serif;margin:0;overflow:hidden}
-video{width:100vw;height:100vh;object-fit:contain;background:#000;display:block;outline:none}
-#log{position:fixed;left:8px;top:8px;background:#000a;padding:6px 8px;border-radius:4px;
-     pointer-events:none;font:12px ui-monospace,monospace;white-space:pre}
-#hint{position:fixed;right:8px;bottom:8px;background:#000a;padding:6px 8px;border-radius:4px;
-      font:12px ui-monospace,monospace;pointer-events:none}
+  :root{
+    --panel:rgba(14,16,21,.74);
+    --line:rgba(255,255,255,.10);
+    --fg:#e9ecf2;
+    --dim:#98a1b0;
+    --ok:#57d98a;
+    --warn:#e8bf52;
+    --bad:#e2706b;
+  }
+  html,body{height:100%}
+  body{margin:0;background:#08090b;color:var(--fg);overflow:hidden;
+       font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+       -webkit-font-smoothing:antialiased}
+  /* The stage centers a box whose pixel size is computed in JS from the real
+   * video size, so a portrait 1216x1920 stream stays portrait in any window
+   * instead of being stretched to the viewport. */
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+         background:#08090b}
+  #box{position:relative;flex:none}
+  video{position:absolute;left:0;top:0;display:block;background:#000;outline:none;
+        transform-origin:center center;cursor:default}
+  #hud{position:fixed;top:10px;right:10px;width:212px;padding:9px 11px;
+       background:var(--panel);border:1px solid var(--line);border-radius:8px;
+       backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+       pointer-events:none;user-select:none}
+  #hud.hide{display:none}
+  #hud .t{display:flex;align-items:center;justify-content:space-between;
+          font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);
+          margin-bottom:7px}
+  #hud .dot{width:6px;height:6px;border-radius:50%;background:var(--warn);
+            box-shadow:0 0 6px currentColor}
+  #hud .dot.ok{background:var(--ok)}
+  #hud .dot.bad{background:var(--bad)}
+  #hud .r{display:flex;justify-content:space-between;gap:10px;line-height:1.62}
+  #hud .k{color:var(--dim)}
+  #hud .v{font-variant-numeric:tabular-nums}
+  #hud hr{border:0;border-top:1px solid var(--line);margin:6px 0}
+  #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);
+         padding:6px 12px;border-radius:6px;background:var(--panel);
+         border:1px solid var(--line);color:var(--dim);pointer-events:none;
+         opacity:0;transition:opacity .35s}
+  #toast.on{opacity:1}
 </style></head>
 <body>
-<video id="v" autoplay playsinline muted tabindex="0"></video>
-<div id="log">starting…</div>
-<div id="hint">点击画面以捕获键盘 · Ctrl+Alt+Del 由宿主机接管</div>
+<div id="stage"><div id="box"><video id="v" autoplay playsinline muted tabindex="0"></video></div></div>
+
+<div id="hud">
+  <div class="t"><span>anland</span><span class="dot" id="dot"></span></div>
+  <div class="r"><span class="k">状态</span><span class="v" id="s-state">…</span></div>
+  <div class="r"><span class="k">分辨率</span><span class="v" id="s-size">–</span></div>
+  <div class="r"><span class="k">帧率</span><span class="v" id="s-fps">–</span></div>
+  <div class="r"><span class="k">码率</span><span class="v" id="s-rate">–</span></div>
+  <hr>
+  <div class="r"><span class="k">RTT</span><span class="v" id="s-rtt">–</span></div>
+  <div class="r"><span class="k">抖动</span><span class="v" id="s-jit">–</span></div>
+  <div class="r"><span class="k">解码帧</span><span class="v" id="s-dec">–</span></div>
+  <div class="r"><span class="k">丢包</span><span class="v" id="s-loss">–</span></div>
+  <hr>
+  <div class="r"><span class="k">容器帧</span><span class="v" id="s-seq">–</span></div>
+  <div class="r"><span class="k">输入</span><span class="v" id="s-in">0</span></div>
+  <div class="r"><span class="k">编码</span><span class="v" id="s-codec">–</span></div>
+</div>
+
+<div id="toast"></div>
+
 <script>
 const q = new URLSearchParams(location.search);
 const token = q.get("token") || "48d3aaac8bc88ec0";
-const logEl = document.getElementById("log");
 const video = document.getElementById("v");
-const log = (m) => { logEl.textContent = m; console.log(m); };
-let dc = null;
+const box = document.getElementById("box");
+const hud = document.getElementById("hud");
+const dot = document.getElementById("dot");
+const toastEl = document.getElementById("toast");
+const $ = (id) => document.getElementById(id);
 
-/* Browser code -> Linux evdev keycode. The producer feeds these to libinput,
- * which adds 8 and hands them to xkb, so this is the space the on-device
- * keyboard path already uses; KeyboardEvent.keyCode is a different, deprecated
- * numbering and is not used anywhere. */
+let dc = null, rot = 0, inputCount = 0, toastTimer = 0;
+function toast(msg, ms) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("on"), ms || 2600);
+}
+
+/* ---- layout: keep the guest's aspect ratio, never stretch --------------- */
+function layout() {
+  const vw = video.videoWidth | 0, vh = video.videoHeight | 0;
+  if (!vw || !vh) return;
+  const rw = rot ? vh : vw, rh = rot ? vw : vh;      // rotated bounding box
+  const s = Math.min(innerWidth / rw, innerHeight / rh);
+  const dw = Math.round(rw * s), dh = Math.round(rh * s);
+  box.style.width = dw + "px";
+  box.style.height = dh + "px";
+  if (rot) {
+    // video is laid out at the un-rotated size, then turned about its centre
+    video.style.width = dh + "px";
+    video.style.height = dw + "px";
+    video.style.left = ((dw - dh) / 2) + "px";
+    video.style.top = ((dh - dw) / 2) + "px";
+    video.style.transform = "rotate(90deg)";
+  } else {
+    video.style.width = dw + "px";
+    video.style.height = dh + "px";
+    video.style.left = "0px";
+    video.style.top = "0px";
+    video.style.transform = "none";
+  }
+}
+video.addEventListener("loadedmetadata", layout);
+video.addEventListener("resize", layout);
+addEventListener("resize", layout);
+
+/* ---- pointer mapping ---------------------------------------------------- */
+/* The pointer arrives in box coordinates; a 90 degree clockwise turn maps the
+ * guest's (x,y) onto (1-y, x), so this is the inverse of that. */
+function toNorm(ev) {
+  const r = box.getBoundingClientRect();
+  let u = (ev.clientX - r.left) / r.width;
+  let v = (ev.clientY - r.top) / r.height;
+  u = Math.min(1, Math.max(0, u));
+  v = Math.min(1, Math.max(0, v));
+  if (rot) return { x: v, y: 1 - u };
+  return { x: u, y: v };
+}
+
 const CODE_TO_EVDEV = {
   Escape:1, Digit1:2, Digit2:3, Digit3:4, Digit4:5, Digit5:6, Digit6:7, Digit7:8,
   Digit8:9, Digit9:10, Digit0:11, Minus:12, Equal:13, Backspace:14, Tab:15,
@@ -45,25 +148,10 @@ const CODE_TO_EVDEV = {
 };
 
 function send(obj) {
-  if (dc && dc.readyState === "open") dc.send(JSON.stringify(obj));
+  if (dc && dc.readyState === "open") { dc.send(JSON.stringify(obj)); inputCount++; }
 }
+window.__send = send;   // debug hook: lets a harness drive input without a mouse
 
-/* Video is letterboxed by object-fit: contain, so the pointer has to be mapped
- * through the *content* box, not the element box, or every click is offset by
- * the black bars. */
-function toNorm(ev) {
-  const r = video.getBoundingClientRect();
-  const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
-  const scale = Math.min(r.width / vw, r.height / vh);
-  const w = vw * scale, h = vh * scale;
-  const ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
-  const x = Math.min(1, Math.max(0, (ev.clientX - ox) / w));
-  const y = Math.min(1, Math.max(0, (ev.clientY - oy) / h));
-  return { x, y };
-}
-
-/* Coalesce moves to one per animation frame: a 120 Hz pointer otherwise floods
- * the DataChannel with events the compositor will merge anyway. */
 let pendingMove = null, moveQueued = false;
 function queueMove(ev) {
   pendingMove = toNorm(ev);
@@ -101,39 +189,110 @@ video.addEventListener("wheel", (ev) => {
   if (dx) send({ t: "wheel", dy: 0, dx });
 }, { passive: false });
 
-window.addEventListener("keydown", (ev) => {
+addEventListener("keydown", (ev) => {
+  if (ev.ctrlKey && ev.altKey && ev.code === "Backspace") return;  // host keeps it
+  if (ev.code === "KeyI" && ev.altKey) { hud.classList.toggle("hide"); return; }
+  if (ev.code === "KeyR" && ev.altKey) {
+    rot = rot ? 0 : 90; layout();
+    toast(rot ? "画面旋转 90°" : "画面方向已还原");
+    return;
+  }
   const code = CODE_TO_EVDEV[ev.code];
   if (!code) return;
   ev.preventDefault();
   send({ t: "key", a: 0, k: code });
 });
-window.addEventListener("keyup", (ev) => {
+addEventListener("keyup", (ev) => {
   const code = CODE_TO_EVDEV[ev.code];
   if (!code) return;
   ev.preventDefault();
   send({ t: "key", a: 1, k: code });
 });
 
+/* ---- stats -------------------------------------------------------------- */
+let prev = null, seqPrev = null, seqPrevAt = 0;
+function setState(text, cls) {
+  $("s-state").textContent = text;
+  dot.className = "dot" + (cls ? " " + cls : "");
+}
+
+async function pollStats() {
+  if (!window.pc || pc.connectionState !== "connected") return;
+  const s = await pc.getStats();
+  let inb = null, pair = null;
+  s.forEach((x) => {
+    if (x.type === "inbound-rtp" && x.kind === "video") inb = x;
+    if (x.type === "candidate-pair" && x.state === "succeeded") pair = x;
+  });
+  if (!inb) return;
+
+  const now = performance.now();
+  const d = prev ? (now - prev.at) / 1000 : 0;
+  const db = prev ? inb.bytesReceived - prev.bytes : 0;
+  const bitrate = d > 0 ? (db * 8 / d / 1000) : 0;
+  prev = { at: now, bytes: inb.bytesReceived };
+
+  $("s-size").textContent = (inb.frameWidth || 0) + "x" + (inb.frameHeight || 0);
+  $("s-fps").textContent = (inb.framesPerSecond || 0) + " fps";
+  $("s-rate").textContent = bitrate > 1000
+    ? (bitrate / 1000).toFixed(2) + " Mbps" : bitrate.toFixed(0) + " kbps";
+  $("s-dec").textContent = (inb.framesDecoded || 0);
+  $("s-jit").textContent = inb.jitter != null ? (inb.jitter * 1000).toFixed(1) + " ms" : "–";
+  $("s-loss").textContent =
+    "PLI " + (inb.pliCount || 0) + " · NACK " + (inb.nackCount || 0) +
+    (inb.packetsLost ? " · -" + inb.packetsLost : "");
+  if (pair && pair.currentRoundTripTime != null)
+    $("s-rtt").textContent = (pair.currentRoundTripTime * 1000).toFixed(1) + " ms";
+  $("s-in").textContent = String(inputCount);
+}
+
+/* container side: how many frames the sink has actually published */
+async function pollServer() {
+  try {
+    const r = await fetch("/api/info?token=" + encodeURIComponent(token));
+    const j = await r.json();
+    const now = performance.now();
+    const seq = j.frames.seq;
+    let rate = "";
+    if (seqPrev != null) {
+      const dt = (now - seqPrevAt) / 1000;
+      if (dt > 0.4) rate = " +" + Math.round((seq - seqPrev) / dt) + "/s";
+    }
+    seqPrev = seq; seqPrevAt = now;
+    $("s-seq").textContent = seq + rate;
+    if (!j.frames.ok) setState("无画面", "bad");
+    else if (window.pc && pc.connectionState === "connected") setState("已连接", "ok");
+    else setState(window.pc ? pc.connectionState : "…", "");
+  } catch (e) {
+    setState("服务离线", "bad");
+  }
+}
+
+/* ---- connect ------------------------------------------------------------ */
 (async () => {
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
   window.pc = pc;
   const tr = pc.addTransceiver("video", { direction: "recvonly" });
   try {
     const caps = RTCRtpReceiver.getCapabilities("video");
-    const h264 = caps.codecs.filter(c => /H264/i.test(c.mimeType));
+    const h264 = caps.codecs.filter((c) => /H264/i.test(c.mimeType));
     if (h264.length) tr.setCodecPreferences(h264.concat(
-      caps.codecs.filter(c => h264.indexOf(c) < 0)));
-  } catch (e) { /* older browsers: keep default order */ }
+      caps.codecs.filter((c) => h264.indexOf(c) < 0)));
+  } catch (e) { /* older browsers: keep the default order */ }
 
-  pc.ontrack = e => { video.srcObject = e.streams[0]; log("track"); };
-  pc.onconnectionstatechange = () => log(pc.connectionState);
+  pc.ontrack = (e) => { video.srcObject = e.streams[0]; };
+  pc.onconnectionstatechange = () => {
+    const st = pc.connectionState;
+    setState(st === "connected" ? "已连接" : st, st === "connected" ? "ok" : "");
+    if (st === "failed" || st === "disconnected") toast("连接断开：" + st, 5000);
+  };
 
   dc = pc.createDataChannel("anland-input", { ordered: true });
-  dc.onopen = () => log("connected · 输入已就绪");
-  dc.onclose = () => log("datachannel closed");
+  dc.onopen = () => toast("已连接 · 点击画面即可操作");
+  dc.onclose = () => toast("输入通道已关闭");
 
   await pc.setLocalDescription(await pc.createOffer());
-  await new Promise(r => {
+  await new Promise((r) => {
     if (pc.iceGatheringState === "complete") return r();
     const done = () => pc.iceGatheringState === "complete" && r();
     pc.addEventListener("icegatheringstatechange", done);
@@ -143,16 +302,12 @@ window.addEventListener("keyup", (ev) => {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type })
   });
-  if (!r.ok) { log("offer failed: " + r.status); return; }
+  if (!r.ok) { setState("offer " + r.status, "bad"); toast("协商失败：" + r.status, 6000); return; }
   await pc.setRemoteDescription(await r.json());
 
-  setInterval(async () => {
-    if (pc.connectionState !== "connected") return;
-    const s = await pc.getStats();
-    let o = null;
-    s.forEach(x => { if (x.type === "inbound-rtp" && x.kind === "video") o = x; });
-    if (o) log(`${o.frameWidth}x${o.frameHeight} ${o.framesPerSecond}fps ` +
-               `${(o.bytesReceived * 8 / 1000 / 1).toFixed(0)}kbit`);
-  }, 2000);
+  const s = pc.getSenders().length, rc = pc.getReceivers();
+  setInterval(pollStats, 1000);
+  setInterval(pollServer, 2000);
+  pollServer();
 })();
 </script></body></html>
