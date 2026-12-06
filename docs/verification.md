@@ -276,3 +276,62 @@ Clash TUN 会把任意端口都"连上"，`Test-NetConnection` 全是假阳性�
   拆掉旧连接，所以别指望同时开两个 viewer。
 - 前台服务只保证进程不被冻结；系统极端省电策略下仍可能被杀，此时页面会显示
   "无法连接手机：串流可能已关闭"。
+
+---
+
+# 11. 拆仓 / 卡顿 / 首帧 / 换热点（2026-12-06 第三轮）
+
+## 11.1 仓库拆分
+
+`droidspaces-gpu-and-anland.md`、`droidspaces-virtual-display-sunshine.md` 迁到
+**https://github.com/qyr0721/droidspaces-research**。本仓只留 App 内 WebRTC 推流。
+`tools/probe-device.sh` 两个方向都要用，只留在 `anland-webrtc`，不重复放。
+
+## 11.2 卡顿与首帧拉伸
+
+症状：首次看到画面时全屏拉伸，几秒后恢复；拖动卡顿严重。
+
+根因是负载：2640x1216@60 的像素量是 1080p 的 **3.4 倍**，手机硬编只能勉强
+出帧，捕获缓冲区尺寸与编码尺寸在会话刚起来时短暂不一致，那一帧被拉伸绘制。
+
+- `WebRtcConfig.DEFAULT_FPS` 60 -> 30；
+- `WebRtcExporter.encodeSize()` 最长边压到 1920（2640x1216 -> **1920x884**）；
+- 大画面时 `fps` 自适应降到 30；
+- `webrtc_tap.c` 新增 `skip_geometry`：缓冲区尺寸与编码尺寸不符的帧不发，
+  `AnlandRtc: tap` 统计新增 `geometry=` 计数，便于确认首帧拉伸是否消失。
+
+像素量降到原来的 1/5，编码和传输压力同步下降。
+
+## 11.3 换热点连不上：Android 网络能力过滤
+
+比前两轮更根本的问题。手机同时有：
+
+```
+wlan0    192.168.31.175   INTERNET + VALIDATED   <- Android 默认网络（112）
+wlan2    10.95.177.9      LOCAL_NETWORK（无 INTERNET）  <- 热点
+rmnet    蜂窝 / IMS
+ds-br0   172.28.0.1       容器网桥
+```
+
+libwebrtc 的 `NetworkMonitorAutoDetect` 只上报带 `INTERNET` capability 的
+Network。**wlan2 没有这个 capability，所以 SDP 里永远不会出现 10.95.177.9 的
+候选**。观众从 10.95.177.x 打开页面：TCP 信令能到（HTTP 服务器绑 0.0.0.0），
+媒体却没有任何可配对的地址——浏览器表现就是一直"等待连接"。
+
+`/api/info` 的 `gathered` 字段（裁剪前的全部候选）可以直接确认：
+若里面没有观众网段，就是这一层的问题，改页面/改重试都没用。
+
+修法（commit `5f45a9d`，**已编译，待上机验证**）：
+
+- `ViewerNetwork.bind()`：信令知道观众来源 IP，遍历 `getAllNetworks()` 找同
+  /24 的 Network，`bindProcessToNetwork()` 把进程绑到那张网卡；
+- 必须在 `createPeerConnection()` **之前**绑定，ICE socket 才会建在正确网卡；
+- `rewriteCandidates()` 把 answer 里的 host 候选地址改成实际绑定的地址；
+- `stop()` 里 `unbind()`，流停了就恢复普通 Wi-Fi client 状态；
+- 上一轮加的 `WebRTC-BindUsingDefaultNetwork/Disabled/` field trial 实测无效
+  （候选没变化），保留但不要指望它解决 LOCAL_NETWORK。
+
+**待验证**：手机 USB 在提交时掉线，新版 APK 已签名
+（`anland-webrtc-arm64-signed.apk`）但尚未安装。重连后要验证的是：
+从 `http://10.95.177.9:8090/?token=...` 打开，`/api/info` 的 `candidates`
+里出现 `10.95.177.9`，且观众端 `decoded` 增长。
