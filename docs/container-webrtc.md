@@ -199,19 +199,42 @@ rtc_sender.py (aiortc)  ── libx264/H.264 ── SRTP ──▶ 浏览器 <vi
 | 容器内自测 | `container/client_test.py`：6 秒 179 帧，证明发送端本身没问题 |
 | CPU（单核%） | kwin 98（llvmpipe 软件合成，与本方案无关）、sink 32、python 27 |
 
-### 跑起来
+### 跑起来（一键）
 
 ```sh
-# 容器内（systemd，enable 后随容器启动）
-systemctl enable --now anland-sink.service anland-rtc.service
+# 把脚本推到手机
+adb push container/host-up.sh container/host-down.sh container/host-net.sh \
+    /data/local/tmp/anland-rtc/
 
-# 宿主（root）：DNAT + 策略路由，重启手机后必须重跑
-sh /path/to/container/host-net.sh 10.95.177.9 172.28.188.53 8190 add
+# 启动：探测热点地址 / 容器地址 / compositor pid，装 DNAT + 策略路由，
+# 起 sink + sender，最后打印带 token 的链接
+adb shell "su -c 'sh /data/local/tmp/anland-rtc/host-up.sh'"
+
+# 停止：杀两个进程并撤掉网络规则
+adb shell "su -c 'sh /data/local/tmp/anland-rtc/host-down.sh'"
 ```
 
-浏览器打开 `http://10.95.177.9:8190/?token=<RTC_TOKEN>`。默认
-`RTC_TOKEN=48d3aaac8bc88ec0`，`RTC_BITRATE=6000000`（aiortc 默认 1 Mbps 会把
-1216×1920 糊成一片，所以启动时改了 `codecs.h264.DEFAULT_BITRATE/MAX_BITRATE`）。
+`host-up.sh` 替你做三件以前要手敲的事：探测地址、调 `host-net.sh`、用**正确的
+nsenter 参数**起进程。其中 `-n` 是关键——漏了它 sender 会监听在宿主的网络栈上，
+DNAT 转过去是死端口，观看页只表现为超时，没有任何报错。这个坑真实踩过一次：
+宿主 `ss -lntp` 显示 8190 在监听、容器里 `ss` 什么都没有、PC 连不上。
+
+**token 不再是源码里的常量**。取值顺序：`RTC_TOKEN` 环境变量 → `/opt/rtc/token`
+→ 随机生成并写入（0600）。`host-up.sh` 首次运行生成一个并存在 `container/token`，
+之后复用。旧版本所有部署共享同一个密钥，读过仓库的人能看任何一台的屏幕。
+
+`RTC_BITRATE=6000000`（aiortc 默认 1 Mbps 会把 1216×1920 糊成一片，启动时改了
+`codecs.h264.DEFAULT_BITRATE/MAX_BITRATE`）。
+
+### 和 App 路线（8090）互斥
+
+KWin 的 anland 后端只有 `m_primary` 一个会话（`anland_backend.cpp` 的
+`consumer reconnected` / "This backend now serves a NEW consumer session"）。
+两条路线同时连，先连的占着，后连的 `select_dmabuf` 返回 EAGAIN 后 sink 直接
+`break` 退出（不重试）。
+
+所以 8190 要出画面，必须先 `am force-stop com.anland.consumer`。`host-up.sh`
+检测到 app 在跑会明确警告，而不是留一个黑屏让人猜。
 
 ### 调试入口
 
@@ -225,12 +248,17 @@ sh /path/to/container/host-net.sh 10.95.177.9 172.28.188.53 8190 add
 判据：**`frames.seq` 不涨 → sink 没拿到帧（看 sink.log）；`input_events` 涨但桌面
 没反应 → 坐标/键码映射；画面糊 → 码率。**
 
+`sink.log` 里出现 `select_dmabuf(1): Resource temporarily unavailable` 紧跟
+`loop done: rendered=0`，是 app 占着显示会话（见上一节），不是网络问题。
+
 ### 仍然没做
 
 - **宿主规则不持久**：`iptables`/`ip rule` 重启即失。正解是 Droidspaces `--port`
   启动参数（替代 DNAT）+ 一条开机脚本补 `ip rule`（策略路由它替代不了）。
 - **容器不开机自启**（`run_at_boot=0`），要连就得先起容器。
-- **单观看端**、令牌明文、HTTP 无 TLS（局域网够用）。
+- **单观看端**、令牌明文在 URL、HTTP 无 TLS（局域网够用）。页面、`/api/info`、
+  `/offer` 三处现在都校验 token 且用 `compare_digest`，但同网段仍可嗅探 URL
+  拿到令牌——要真安全得上 TLS + 短期令牌。
 - **码率策略**：静态画面 ~2 Mbps，一旦变化冲到 17 Mbps。要么按需编码（只在
   damage 时发），要么把分辨率降到 810×1280 换帧率。
 - **触摸语义**：现在走绝对指针（桌面用法）；手机竖屏观看想用手指直接点时，
