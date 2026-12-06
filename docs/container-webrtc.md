@@ -1,0 +1,120 @@
+# 容器内 WebRTC 端点（热点场景的正路）
+
+## 为什么必须换架构
+
+Android App 里跑 libwebrtc，在手机开热点的场景下**不可能**连上。原因在 Android
+网络栈，不在代码：
+
+- 手机开热点时 `wlan2` 被标为 `LOCAL_NETWORK`（无 `NET_CAPABILITY_INTERNET`）；
+- libwebrtc 的 `NetworkMonitorAutoDetect` 只上报有 INTERNET 能力的网络；
+- 默认网络是蜂窝（10.183.200.110 / IPv6），SDP 里没有热点网段候选；
+- 浏览器在 10.95.177.x，拿到运营商地址，ICE 永远 checking。
+
+已验证无效的手段（别再试）：
+
+| 手段 | 结果 |
+|---|---|
+| `WebRTC-BindUsingDefaultNetwork/Disabled/` field trial | 字符串在 libwebrtc 125 的 .so 里**不存在** |
+| `bindProcessToNetwork(wlan2)` | libwebrtc 退化到只在 127.0.0.1/::1 建 ICE socket |
+| `NetworkChangeDetectorFactory` 注入（伪装 WIFI + 主动 onNetworkConnect） | native 层只给 wlan2 一个 TCP active 端口 9 的占位候选，无 UDP |
+| 关蜂窝 / 加 /32 路由 | 只解决 PC 侧，手机侧候选问题依旧 |
+
+DroidVM 不受影响，因为它的 WebRTC 是**预编译 crosvm 的 `--webrtc-server`**，跑在 Linux
+网络栈里（导出 virtio-gpu 帧），没有 Android 的 NetworkCapabilities 过滤。源码未公开
+（`Droid-VM/crosvm` 公开分支里没有 webrtc 代码），无法照抄实现，但可以照抄**架构**：
+把 WebRTC 端点放进 Linux 容器。
+
+## 已验证可行的架构（2026-12-06，真机）
+
+```
+浏览器 (10.95.177.86)
+   │  HTTP 信令 :8190  +  UDP ICE/RTP
+   ▼
+手机热点 10.95.177.9
+   │  DNAT → 172.28.188.53
+   ▼
+Droidspaces ubuntu2 容器 (172.28.188.53)
+   └─ aiortc rtc_sender.py (Python, Linux 网络栈)
+        └─ 画面源：待接（当前是测试图案）
+```
+
+### 实测结果
+
+```
+t=1  state=new
+PAGE: track / connecting / connected / datachannel open
+t=6  state=connected  ice=connected  videoWidth=640
+end  state=connected  ice=connected  videoWidth=640
+```
+
+浏览器截图确认测试图案正常显示，无黑屏无变形。**热点地址端到端打通**。
+
+## 复现步骤
+
+### 1. 容器里装依赖
+
+```sh
+apt-get update && apt-get install -y python3-venv ffmpeg
+python3 -m venv /opt/rtc
+/opt/rtc/bin/pip install aiortc aiohttp
+```
+
+注意：`pip install aiortc` 不会自动装 aiohttp（Debian 包冲突），要单独装。
+
+### 2. 部署 PoC
+
+`container/rtc_sender.py` 和 `container/viewer.html` 放进容器 `/opt/rtc/`。
+rootfs 直接映射在手机 `/mnt/Droidspaces/ubuntu2`，容器内部只读时从宿主映射路径写。
+
+### 3. 启动
+
+```sh
+cd /opt/rtc
+RTC_PORT=8190 RTC_ADVERTISE=10.95.177.9 setsid /opt/rtc/bin/python rtc_sender.py \
+  > /tmp/rtc.log 2>&1 < /dev/null &
+```
+
+`RTC_ADVERTISE` 必填：answer 里 host 候选会被改写成这个地址，否则浏览器拿到容器
+IP 172.28.x 连不上。服务器脚本的 `rewriteCandidates` 先 `splitlines()` 再
+`rstrip("\r")`，最后用 `\r\n` 拼回——直接替换会产生 `\r\r\n`，Edge 报
+`a=setup:active Invalid SDP line`。
+
+### 4. 手机上的网络转发（关键，全都要）
+
+```sh
+# TCP 信令 :8190 → 容器
+iptables -t nat -A PREROUTING -p tcp -d 10.95.177.9 --dport 8190 \
+  -j DNAT --to-destination 172.28.188.53:8190
+
+# UDP ICE/RTP 高端口 → 容器（端口是动态的，必须整段转发）
+iptables -t nat -A PREROUTING -p udp -d 10.95.177.9 --dport 10000:65000 \
+  -j DNAT --to-destination 172.28.188.53
+
+# 容器回包路由：Android 的 ip rule 把源 172.28/16 强制送 local_network 表，
+# 那张表没有到 10.95.177.x 的路由，包会被丢。加更高优先级规则走 wlan2 表。
+ip rule add from 172.28.0.0/16 to 10.95.177.0/24 lookup wlan2 pref 6000
+```
+
+最后一条是本轮最关键的发现：没有它，SYN 到手机、SYN-ACK 从容器出来到 ds-br0 后
+就消失（tcpdump 只有 `ds-br0 In`，没有 `wlan2 Out`），任何 iptables SNAT 规则都
+不生效——因为路由决策在 POSTROUTING 之前就把包分流走了。
+
+### 5. 浏览器打开
+
+```
+http://10.95.177.9:8190/?token=48d3aaac8bc88ec0
+```
+
+用 `rtctest/ctest.js` 跑自动化验证（Edge 有 H.264）。
+
+## 已知问题 / 下一步
+
+- **画面源还没接**：当前 PoC 发的是 ffmpeg 生成的 test pattern。x11grab 抓到的是
+  黑屏 + 鼠标，因为 KWin 的画面走 anland dma-buf，不在 X11 根窗口。
+  下一步要在容器里拿到真实桌面：KWin screencast（D-Bus + PipeWire）、
+  或给 anland 加一个容器内 consumer、或改用 qvnc 后端。
+- **iptables/ip rule 是临时的**，重启手机/容器后要重加。正式方案应该用
+  Droidspaces 的 `--port` 启动参数替代 DNAT，但策略路由仍需保留。
+- 竖屏比例：容器 anland-1 输出固定 1920x1200，手机是 2640x1216 竖屏。
+  容器方案里可以让 WebRTC 直接输出 1216x1920，避开 anland 的 mode 限制。
+- 输入回传：DataChannel 已 open，但还没接到容器里的 KDE（要跑 uinput）。
