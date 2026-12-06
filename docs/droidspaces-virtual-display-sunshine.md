@@ -138,6 +138,14 @@ AHardwareBuffer**，它只转发 fd。所以"buffer 由谁分配"是纯粹的消
   这对 KGSL 渲染性能重要）或 `libdmabufheap`；导出 fd 用 native_handle（私有但稳定）。
   直接 `open("/dev/dma_heap/system")` + `DMA_HEAP_IOCTL_ALLOC` 也能拿到 fd，**但没有 UBWC**，
   Adreno 渲染会退回非压缩路径，帧率会掉——只在探测阶段用作兜底。
+- **可编译性已验证（不是推演）**：用本仓库现成的 NDK r29 clang 交叉编译
+  `libdisplay_consumer/display_consumer.c`：
+  - `aarch64-linux-android30-clang -O2 -Wall -Wextra` → **通过，无警告**，导出
+    `create_display_ctx_direct` / `connect_to_deamon*` / `push_dmabufs` 等全套符号；
+  - `aarch64-linux-android29-clang` → **失败**：`memfd_create` 未声明。原因是 bionic 的
+    `sys/mman.h` 用 `__BIONIC_AVAILABILITY_GUARD(30)` 把它锁在 API 30 以上
+    （另需 `_GNU_SOURCE`，clang 的 gnu* 模式默认给）。
+  → **sink 的 minSdk 必须 ≥ 30**，与本 App 一致（`app/build.gradle` 里就是 `minSdk 30`）。
 - **sink 放哪里**：libdisplay_consumer 是可移植的，所以 sink 可以放 Android 侧（root daemon），
   也可以放容器里（但受上面 uid 检查约束）。放 Android 侧的好处是能直接调 MediaCodec；
   放容器里的好处是能和 Sunshine 同进程，且不需要额外的跨 ABI 桥。
