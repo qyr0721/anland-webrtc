@@ -80,10 +80,16 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
    ```
    `webrtc_tap` 的 `errors` 计数在涨 = dma-buf 导入被 gralloc 拒绝 → 按 `HANDOFF.md`
    §5.3① 的三级预案走（先加 lock 再导入 → 退回 CPU 拷贝 → 改 Surface usage）。
-2. 去掉 GPU→CPU 回读：`HardwareVideoEncoderFactory` 开 surface 模式，或 tap 直接画进
+2. **虚拟屏 / headless sink**（与 Droidspaces、Sunshine 整合的方向，**已调研成文**）：
+   见 [`docs/droidspaces-virtual-display-sunshine.md`](docs/droidspaces-virtual-display-sunshine.md)。
+   一句话结论：anland 的消费侧契约 `push_dmabufs(fds, buf_info)` 与 Surface 无关，
+   所以可以写一个**不开 App、不亮屏**的 headless sink 自己分配 dma-buf；
+   真正难的是 **Sunshine 在 Android 上没有硬件编码器**（无 MediaCodec 后端，VAAPI 在 Adreno 不存在），
+   需先跑 `sh tools/probe-device.sh` 看设备是否暴露 `VK_KHR_video_encode_*`。
+3. 去掉 GPU→CPU 回读：`HardwareVideoEncoderFactory` 开 surface 模式，或 tap 直接画进
    MediaCodec 的 input Surface（连 `DisplayCapturer` 都可省）。性能上最大的一笔。
-3. STUN/TURN：`RTCConfiguration.iceServers`。现在只走 LAN host candidate。
-4. 守护进程侧出口（`--webrtc-server` 的等价物）：窗口关掉也能推、支持多观看端。
+4. STUN/TURN：`RTCConfiguration.iceServers`。现在只走 LAN host candidate。
+5. 守护进程侧出口（`--webrtc-server` 的等价物）：窗口关掉也能推、支持多观看端。
    代价是要动 daemon，脱离「只改一个 app」的干净边界。
 
 ## 其它

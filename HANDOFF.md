@@ -524,4 +524,9 @@ platform-36 / build-tools 36.0.0 / ndk 29.0.13113456 / cmake 3.22.1）。
 - `doc/WebRTC_zh.md`：功能说明、构建、使用、限制（用户视角，可直接发给使用者）。
 - `docs/droidvm-findings.md`：DroidVM 调研原始记录（发现路径、关键文件、结论）。
 - `docs/verification.md`：本次每一项「已核实」的具体依据与核对命令。
+- `docs/droidspaces-virtual-display-sunshine.md`：**Droidspaces 的 GPU 通路 + 虚拟屏 + Sunshine
+  可行性**调研与设计（含方案对比、分阶段计划、风险）。要往「不开 App / 不亮屏 / Moonlight
+  客户端」方向走时，先读这份。
+- `tools/probe-device.sh`：上面前的设备能力探测（GPU 节点、MediaCodec 编码器、
+  `VK_KHR_video_encode_*`、anland socket 现场），决定走哪条编码路线。
 - `patches/0001-anland-webrtc.patch`：与 commit 等价的独立补丁。
