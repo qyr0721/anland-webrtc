@@ -253,9 +253,12 @@ KWin 的 anland 后端只有 `m_primary` 一个会话（`anland_backend.cpp` 的
 
 ### 仍然没做
 
-- **宿主规则不持久**：`iptables`/`ip rule` 重启即失。正解是 Droidspaces `--port`
-  启动参数（替代 DNAT）+ 一条开机脚本补 `ip rule`（策略路由它替代不了）。
-- **容器不开机自启**（`run_at_boot=0`），要连就得先起容器。
+- ~~宿主规则不持久~~ **已解决**：`container/boot.sh` 装到 `/data/adb/service.d/`，
+  开机轮询等热点出现后补 iptables + ip rule；容器侧 `run_at_boot=1`，systemd 单元
+  已 enabled，sink/sender 随容器自起。**开关**：`touch /data/adb/anland-rtc/disabled`
+  即跳过（日志 `/data/adb/anland-rtc/boot.log`）。
+- **自启不覆盖"热点晚于 5 分钟才开"**：脚本最多等 5 分钟，超时就退出，需要手动
+  `host-up.sh`。开机时热点默认不开的机器会走到这条路径。
 - **单观看端**、令牌明文在 URL、HTTP 无 TLS（局域网够用）。页面、`/api/info`、
   `/offer` 三处现在都校验 token 且用 `compare_digest`，但同网段仍可嗅探 URL
   拿到令牌——要真安全得上 TLS + 短期令牌。
