@@ -416,6 +416,14 @@ document.getElementById("connect").addEventListener("click", connect);
  * also has a carrier address and a container bridge -- and then the page just
  * hangs. gateInfo shows the pair that provably works, so switching is a
  * copy-paste instead of a guess. */
+/** First three octets of an IPv4 address, or "" when it is not one. */
+function subnetOf(address) {
+  if (!address) return "";
+  var parts = String(address).split(".");
+  if (parts.length !== 4) return "";
+  return parts[0] + "." + parts[1] + "." + parts[2];
+}
+
 async function loadInfo() {
   try {
     var r = await fetch("/api/info?token=" + encodeURIComponent(token));
@@ -428,6 +436,25 @@ async function loadInfo() {
       lines.push("手机侧可达地址：" + info.local + ":" + info.port);
     if (info.remote)
       lines.push("本机连接来自：" + info.remote);
+    /* A viewer whose subnet appears in none of the advertised candidates can
+     * never connect: ICE will try every pair and fail. That is what happens when
+     * the phone is acting as a hotspot (the browser is on 10.x.y.z while the
+     * phone only offers its client-Wi-Fi address). Saying so beats spinning. */
+    var mine = subnetOf(info.remote);
+    /* What libwebrtc actually gathered, not what survived pruning: if the viewer's
+     * subnet is absent even here, the media path cannot exist and retrying cannot
+     * help -- the phone only creates candidates on its default network. */
+    var gathered = (info.gathered && info.gathered.length) ? info.gathered : (info.candidates || []);
+    var reachable = !mine || !gathered.length || gathered.some(function (address) {
+      return subnetOf(address) === mine;
+    });
+    if (!reachable) {
+      var where = gathered.length ? gathered.join(" / ") : "（尚未生成）";
+      lines.push("⚠ 媒体流到不了：手机只在 " + where + " 上生成了候选，你所在 " +
+        mine + ".x 不在其中。页面能打开是因为 HTTP 通，但 WebRTC 的媒体走不到。" +
+        "请改用 http://" + (gathered[0] || info.local) + ":" + info.port +
+        "/?token=" + token + " 打开，或让两台设备接同一个 Wi-Fi。");
+    }
     gateInfo.textContent = lines.join("\n");
   } catch (e) { /* diagnostics only, never block the stream */ }
 }

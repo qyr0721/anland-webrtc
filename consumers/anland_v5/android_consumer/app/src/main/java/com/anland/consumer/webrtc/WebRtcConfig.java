@@ -27,7 +27,10 @@ public final class WebRtcConfig {
     public static final int DEFAULT_PORT = 8090;
     /** 8 Mbit/s is a 1080p desktop at 30 fps with desktop content in it. */
     public static final int DEFAULT_BITRATE_KBPS = 8000;
-    public static final int DEFAULT_FPS = 60;
+    /** 30, not the panel's 60: a desktop is mostly static, and at 60 the encoder
+     * competes with the compositor for the same GPU -- the result is stutter on
+     * both sides rather than a smoother stream. Users can raise it in settings. */
+    public static final int DEFAULT_FPS = 30;
     /** Above this the encoder starts to matter more than the link; clamp there. */
     public static final int MAX_BITRATE_KBPS = 50000;
 

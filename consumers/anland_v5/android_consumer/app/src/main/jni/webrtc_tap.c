@@ -110,11 +110,13 @@ struct webrtc_tap {
     uint64_t skip_no_window;
     uint64_t skip_format;
     uint64_t skip_fence;
+    uint64_t skip_geometry;
     /* Pacing gate: the render loop's rate is the panel's, not the stream's. */
     uint32_t max_fps;
     uint64_t last_present_ns;
     bool format_warned;
     bool import_warned;
+    bool geometry_warned;
 };
 
 /* Quarter-turn texture-coordinate transform, in the same convention as
@@ -457,13 +459,14 @@ static void log_skip_reasons_locked(struct webrtc_tap *tap)
 {
     if (tap->skipped == 0 || tap->skipped % 120 != 0)
         return;
-    LOGI("skips=%llu no_window=%llu format=%llu import=%llu fence=%llu "
+    LOGI("skips=%llu no_window=%llu format=%llu import=%llu fence=%llu geometry=%llu "
          "window=%d surface=%d egl_ready=%d enabled=%d",
          (unsigned long long)tap->skipped,
          (unsigned long long)tap->skip_no_window,
          (unsigned long long)tap->skip_format,
          (unsigned long long)tap->errors,
          (unsigned long long)tap->skip_fence,
+         (unsigned long long)tap->skip_geometry,
          tap->window != NULL, tap->surface != EGL_NO_SURFACE,
          (int)tap->egl_ready, (int)tap->enabled);
 }
@@ -512,6 +515,29 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
         log_skip_reasons_locked(tap);
         pthread_mutex_unlock(&tap->lock);
         return 1;
+    }
+
+    /* The blit always fills the whole capture surface, so a buffer whose
+     * dimensions differ from it is not "close enough" -- it is stretched. That
+     * happens for the first frames after a start or a rotation, while the
+     * producer is still on the previous geometry, and it is exactly the
+     * "stretched fullscreen for a few seconds" a viewer sees at startup.
+     * Wait for a frame that actually fits. */
+    {
+        int expected_w = (rotation_turns & 1) ? buffer->height : buffer->width;
+        int expected_h = (rotation_turns & 1) ? buffer->width : buffer->height;
+        if (expected_w != tap->surface_w || expected_h != tap->surface_h) {
+            tap->skipped++;
+            tap->skip_geometry++;
+            log_skip_reasons_locked(tap);
+            if (!tap->geometry_warned) {
+                tap->geometry_warned = true;
+                LOGI("holding frames until geometry settles: buffer %dx%d vs surface %dx%d",
+                     expected_w, expected_h, tap->surface_w, tap->surface_h);
+            }
+            pthread_mutex_unlock(&tap->lock);
+            return 1;
+        }
     }
 
     /* The dma-buf is already the consumer's; importing it costs no copy, and the
