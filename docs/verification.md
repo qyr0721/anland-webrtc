@@ -136,3 +136,79 @@ aapt2 dump permissions $APK | grep -E 'INTERNET|NETWORK_STATE'
   只能上机验证（`HANDOFF.md` §5.3①）。
 - JNI 签名一致性只在源码层核对过；运行时 `UnsatisfiedLinkError` 与否要上机才知。
 - 性能、发热、延迟全部未测。
+
+---
+
+# 9. 真机实测（2026-12-06，OnePlus PKX110 / Android 17）
+
+上面第 8 节全部结清。这一节只记**跑出来的数字**和**踩过的坑**，不含推断。
+
+## 9.1 环境
+
+| 项 | 值 |
+|---|---|
+| 手机 | OnePlus PKX110，Android 17（SDK 36），arm64-v8a，Adreno 830 |
+| 容器 | Droidspaces `ubuntu2`（Ubuntu 26.04），`anland=on`, `privileged=nomask,noseccomp` |
+| 合成器 | `kwin_wayland --anland`，Mesa **kgsl**（`kgsl_dri.so`，freedreno 直连 `/dev/kgsl-3d0`） |
+| 观看端 | PC 上真 Edge（Playwright 驱动，`--no-proxy-server`），硬解 H.264 |
+| 网络 | 手机 `wlan0` 192.168.31.175 与 PC 192.168.31.11 **同一 /24** |
+
+## 9.2 结果
+
+```
+虚拟屏出帧（容器内合成器 -> consumer 的 dma-buf）
+  queue_fps=60  queued=302/5s  queue_fail=0
+  buffer_reuse_us ≈ 51ms      producer_wait_us ≈ 14.5ms
+
+抓帧（webrtc_tap）
+  captured ≈ 42 fps   skipped=0   errors=0
+  egCreateImageKHR 从未失败 -> 跨进程 dma-buf 导入在这台设备上是可行的
+
+观看端（30s，Edge）
+  2640x1216 / 41-44 fps / 4.0 Mbps
+  RTT 8ms   jitter 8ms   dropped 21 / 1185   PLI 1   NACK 5
+
+输入通道：DataChannel "anland-input" 建立成功
+```
+
+`HANDOFF.md` §5.3① 那条"唯一真卡点"（gralloc 是否接受跨进程 dma-buf 作为
+EGLImage 源）**答案是能**，至少 Adreno 830 + 这个 rootfs 的组合可以。三级预案不需要了。
+
+## 9.3 三个真 bug（都已修，见 commit）
+
+1. **`relayout()` 空指针**（上游遗留）：连上桌面后按 HOME（`onStop` 拆掉
+   SurfaceView），任何 configuration change 都会在 `relayout()` 崩。
+   commit `601c2c3`。
+2. **无 fence 的帧被全丢**：`native_consumer.c` 在 `rfence < 0` 时 `note_skip`。
+   KWin 的 anland 后端渲染完成后**不下发 fence**，于是 60fps 全部跳过、
+   `captured=0 errors=0`，症状和"dma-buf 导入失败"完全一样，极易误判。
+   改法：`rendered == 1` 已表示 producer 画完，没有 fence 就没有可等的东西，
+   直接取帧。commit `7ad2e30`。
+3. **观看页重复连接**：页面加载 250ms 后自动 `connect()`，点按钮又发一个
+   offer；导出端按"一屏一编码器"拆掉旧连接，页面统计就挂在被替换的 PC 上——
+   画面在动、状态却一直 connecting/failed。`connect()` 改幂等。commit `7ad2e30`。
+
+诊断手段值得留着：`webrtc_tap.c` 里现在有 `skips=` 行，把丢弃原因拆成
+`no_window / format / import / fence`，加 `native_consumer.c` pacing 行里的
+`tap no_fence= fence_timeout= dup_failed=`。没有这两组计数，前两个 bug 只能靠猜。
+
+## 9.4 网络是这次最大的时间黑洞
+
+手机同时有 `wlan0 192.168.31.175`、`wlan2 10.95.177.9`、`172.28.0.1`（Droidspaces
+网桥）等接口。最先测的是 `10.95.177.9`，PC 侧 `Test-NetConnection` 说 TCP 通、
+HTTP 却超时——原因是 PC 上 Clash Verge 的 TUN 在拦截，**所有端口（连 9999）都
+"连接成功"**，是假阳性。判定方法：拿一个必然关闭的端口做对照。
+
+绕过 TUN 不需要关代理：加一条 `/32` 主机路由比 TUN 的 `0.0.0.0/1` 更精确。
+
+```powershell
+route add 10.95.177.9 mask 255.255.255.255 192.168.31.1 if <WLAN-ifindex> metric 1
+```
+
+加完立刻暴露真相：PC 在 `192.168.31.x`、`10.95.177.9` 在另一个网段，**根本不通**。
+真正可用的是手机 `wlan0` 的 `192.168.31.175`（同 /24，直连路由本身就比 TUN 精确，
+连路由都不用加）。
+
+另一个坑：**App 退到后台会被冻结**（`onStop` 主动停流 + 系统冻结），手机自己用
+Chrome 看必然打架——Chrome 到前台，accept 队列积压、监听不 accept。要本地自看
+只能分屏（只触发 `onPause`）。
