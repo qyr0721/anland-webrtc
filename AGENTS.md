@@ -83,10 +83,9 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
    adb logcat -s AnlandWebRtcTap AnlandRtc AnlandRtcSignal AnlandRtcSink AnlandRtcService
    ```
 1. **输入回传实测**（唯一没有上机验证的功能面）：鼠标/键盘经 DataChannel 回容器。
-2. **虚拟屏 / headless sink**（Droidspaces + Sunshine 方向，**已按源码重写成稿**）：
-   先读 [`docs/droidspaces-gpu-and-anland.md`](docs/droidspaces-gpu-and-anland.md)
-   （Droidspaces v7.3.0 源码级核对），再读
-   [`docs/droidspaces-virtual-display-sunshine.md`](docs/droidspaces-virtual-display-sunshine.md)。
+2. **虚拟屏 / headless sink**（Droidspaces + Sunshine 方向）——**已拆到独立仓库**：
+   <https://github.com/qyr0721/droidspaces-research>。本仓库只做 anland 消费端推流，
+   那边的产物（容器内桌面由 Sunshine 抓取）不在这里，避免两套东西混在一起。
    三句话结论：
    - **虚拟屏不用造**：`kwin_wayland --anland` 是 KWin 的一个独立平台后端
      （`producers/kde/anland_backend/`，surfaceless EGL，无 DRM/KMS），只缺一个 consumer
