@@ -15,17 +15,26 @@ import org.webrtc.NetworkMonitorAutoDetect;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * Reports local-only networks (hotspots, tethers, container bridges) to
- * libwebrtc as normal Wi-Fi interfaces.
+ * Adds an IPv4-only view of every interface to libwebrtc's network list.
  *
- * <p>Stock {@link NetworkMonitorAutoDetect} only reports networks carrying the
- * INTERNET capability. When the phone's default network is cellular and the PC
- * reaches it through a hotspot (a LOCAL_NETWORK), libwebrtc gathers no candidate
- * on the hotspot and the viewer can never complete ICE. This detector adds
- * every IPv4 interface so ICE opens sockets on all of them.</p>
+ * <p>Measured on the hotspot setup (PKX110, Android 17): stock
+ * {@link NetworkMonitorAutoDetect} does report the hotspot interface --
+ * {@code list wlan2 type=CONNECTION_WIFI ips=2} -- so the old story about
+ * LOCAL_NETWORK being filtered out of the list was wrong. What actually happens
+ * is later: libwebrtc gives each Network a single best IP and prefers IPv6, so
+ * wlan2 with both {@code 10.95.177.9} and a public IPv6 allocated every UDP port
+ * on the IPv6 address. The gathered candidates then held no {@code 10.95.177.9}
+ * at all and a viewer on the IPv4 hotspot subnet could never pair.</p>
+ *
+ * <p>So this detector does not try to add a missing network. It adds a twin:
+ * same interface name, IPv4 addresses only, synthetic id. webrtc allocates a
+ * second set of ports on the IPv4 address, and the IPv4 candidate appears
+ * alongside the IPv6 one instead of replacing it.</p>
  */
 final class AllNetworksDetector implements NetworkChangeDetector {
 
@@ -79,7 +88,7 @@ final class AllNetworksDetector implements NetworkChangeDetector {
             downstream.onConnectionTypeChanged(type);
         }
 
-        private final java.util.Set<Long> announced = new java.util.HashSet<>();
+        private final Set<Long> announced = new HashSet<>();
 
         @Override
         public void onNetworkConnect(NetworkInformation info) {
@@ -132,15 +141,24 @@ final class AllNetworksDetector implements NetworkChangeDetector {
         delegate.destroy();
     }
 
+    /**
+     * Stock list plus every local-only interface it dropped.
+     *
+     * <p>This is the path libwebrtc reads on PeerConnection creation, so a
+     * hotspot missing here means no port allocation on it for the whole
+     * session -- the callback injection alone is not enough.</p>
+     */
     @Override
     public List<NetworkInformation> getActiveNetworkList() {
         List<NetworkInformation> out = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
         try {
             List<NetworkInformation> stock = delegate.getActiveNetworkList();
             if (stock != null) {
                 for (NetworkInformation ni : stock) {
                     NetworkInformation fixed = fixType(ni);
                     out.add(fixed);
+                    seen.add(fixed.handle);
                     Log.i(TAG, "list " + fixed.name + " type=" + fixed.type
                             + " ips=" + fixed.ipAddresses.length);
                 }
@@ -148,7 +166,37 @@ final class AllNetworksDetector implements NetworkChangeDetector {
         } catch (Throwable e) {
             Log.w(TAG, "stock list failed: " + e);
         }
-        return out;
+        // Stock's entry for an interface carries every address, and webrtc picks
+        // one best IP from it -- IPv6 when there is one. Swap those entries for
+        // the IPv4-only view so the interface's best IP is the IPv4 address the
+        // viewer can actually reach, then append whatever stock never listed.
+        List<NetworkInformation> locals = localNetworks(context);
+        List<NetworkInformation> merged = new ArrayList<>();
+        for (NetworkInformation ni : out) {
+            NetworkInformation twin = null;
+            for (NetworkInformation local : locals) {
+                if (local.handle == ni.handle) {
+                    twin = local;
+                    break;
+                }
+            }
+            if (twin != null) {
+                merged.add(twin);
+                Log.i(TAG, "list " + ni.name + " -> ipv4 only");
+            } else {
+                merged.add(ni);
+            }
+        }
+        for (NetworkInformation local : locals) {
+            if (seen.contains(local.handle))
+                continue;
+            merged.add(local);
+            seen.add(local.handle);
+            Log.i(TAG, "list (extra) " + local.name + " "
+                    + local.ipAddresses.length + " ips");
+        }
+        Log.i(TAG, "active network list: " + merged.size() + " entries");
+        return merged;
     }
 
     /** Android reports hotspot/tether networks as CONNECTION_UNKNOWN because
@@ -189,11 +237,9 @@ final class AllNetworksDetector implements NetworkChangeDetector {
                     continue;
                 String name = lp.getInterfaceName() != null
                         ? lp.getInterfaceName() : ("net" + network.getNetworkHandle());
-                // A synthetic handle keeps libwebrtc from treating this as a
-                // duplicate of the stock entry (which it classified as UNKNOWN
-                // and gave a loopback-only socket). High bit avoids collisions
-                // with Android's real network handles.
-                long handle = network.getNetworkHandle() | (1L << 60);
+                // The real handle: this entry replaces stock's for the same
+                // interface, so it has to be the id webrtc already knows.
+                long handle = network.getNetworkHandle();
                 out.add(new NetworkInformation(name,
                         ConnectionType.CONNECTION_WIFI,
                         ConnectionType.CONNECTION_NONE,

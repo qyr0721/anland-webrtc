@@ -1522,6 +1522,18 @@ static void *render_thread_func(void *arg)
          * late; a missed deadline costs one frame of the stream and never a
          * frame of the screen. */
         if (s->tap && rendered == 1 && webrtc_tap_enabled(s->tap)) {
+            /* A negative turn count means the display path applies no
+             * transform -- on Android 31+ the app never rotates the buffer and
+             * lets the window do it, so buffer_turns is -1 for every real
+             * session. The tap only understands 0..3: handing it the raw -1
+             * makes `rotation_turns & 1` true and it treats a landscape buffer
+             * as if it were portrait, which transposes the geometry check and
+             * holds every frame forever (measured: captured=0, skip_geometry
+             * tracking the frame rate, src=1200x1920 vs surface=1920x1200).
+             * Normalise here rather than at the store above, because
+             * ANativeWindow_setBuffersTransform() needs the -1 to mean "leave
+             * the window transform alone". */
+            const int tap_turns = s->buffer_turns < 0 ? 0 : (s->buffer_turns & 3);
             if (rfence < 0) {
                 /* Rendered==1 with no fence at all: the producer has already
                  * finished, so the pixels are stable and there is nothing to
@@ -1529,7 +1541,7 @@ static void *render_thread_func(void *arg)
                  * every unfenced completion, which is the normal case for a
                  * compositor that renders synchronously into the target. */
                 s->tap_no_fence++;
-                webrtc_tap_capture(s->tap, anb, s->buffer_turns, completion_ns);
+                webrtc_tap_capture(s->tap, anb, tap_turns, completion_ns);
             } else {
                 int cap_fence = fcntl(rfence, F_DUPFD_CLOEXEC, 0);
                 if (cap_fence < 0) {
@@ -1538,7 +1550,7 @@ static void *render_thread_func(void *arg)
                 } else {
                     TracyCZoneN(zTap, "webrtc_tap", 1);
                     if (wait_for_render_fd(s, cap_fence, 8))
-                        webrtc_tap_capture(s->tap, anb, s->buffer_turns,
+                        webrtc_tap_capture(s->tap, anb, tap_turns,
                                            completion_ns);
                     else {
                         s->tap_fence_timeout++;

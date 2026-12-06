@@ -5,6 +5,7 @@ import android.util.Log;
 
 import com.anland.consumer.R;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -217,6 +218,19 @@ final class SignalingServer {
                 info.put("remote", addressOf(client.getInetAddress()));
                 info.put("streaming", answerer instanceof WebRtcExporter
                         && ((WebRtcExporter) answerer).isRunning());
+                // What ICE actually produced, and what was sent after pruning.
+                // Without both, a viewer that cannot connect gives no way to
+                // tell a missing port from a pruned one.
+                if (answerer instanceof WebRtcExporter) {
+                    WebRtcExporter exporter = (WebRtcExporter) answerer;
+                    info.put("gathered", new JSONArray(exporter.gatheredCandidates()));
+                    JSONArray sent = new JSONArray();
+                    for (String line : exporter.answerSdp().split("\r\n")) {
+                        if (line.startsWith("a=candidate:"))
+                            sent.put(line.substring("a=candidate:".length()));
+                    }
+                    info.put("sent", sent);
+                }
                 respond(out, 200, "application/json", info.toString().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/api/offer".equals(path)) {
                 byte[] body = readBody(in, contentLength);

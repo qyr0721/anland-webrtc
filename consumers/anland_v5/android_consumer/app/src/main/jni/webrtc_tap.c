@@ -94,6 +94,10 @@ struct webrtc_tap {
     bool egl_ready;
     int surface_w;
     int surface_h;
+    /* The rotated size of the last buffer the geometry check rejected, so the
+     * periodic line can say what the producer is actually sending. */
+    int last_src_w;
+    int last_src_h;
 
     GLuint program;
     GLuint tex;
@@ -460,7 +464,7 @@ static void log_skip_reasons_locked(struct webrtc_tap *tap)
     if (tap->skipped == 0 || tap->skipped % 120 != 0)
         return;
     LOGI("skips=%llu no_window=%llu format=%llu import=%llu fence=%llu geometry=%llu "
-         "window=%d surface=%d egl_ready=%d enabled=%d",
+         "window=%d surface=%d egl_ready=%d enabled=%d src=%dx%d surface_size=%dx%d",
          (unsigned long long)tap->skipped,
          (unsigned long long)tap->skip_no_window,
          (unsigned long long)tap->skip_format,
@@ -468,7 +472,8 @@ static void log_skip_reasons_locked(struct webrtc_tap *tap)
          (unsigned long long)tap->skip_fence,
          (unsigned long long)tap->skip_geometry,
          tap->window != NULL, tap->surface != EGL_NO_SURFACE,
-         (int)tap->egl_ready, (int)tap->enabled);
+         (int)tap->egl_ready, (int)tap->enabled,
+         tap->last_src_w, tap->last_src_h, tap->surface_w, tap->surface_h);
 }
 
 int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffer,
@@ -517,27 +522,22 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
         return 1;
     }
 
-    /* The blit always fills the whole capture surface, so a buffer whose
-     * dimensions differ from it is not "close enough" -- it is stretched. That
-     * happens for the first frames after a start or a rotation, while the
-     * producer is still on the previous geometry, and it is exactly the
-     * "stretched fullscreen for a few seconds" a viewer sees at startup.
-     * Wait for a frame that actually fits. */
-    {
-        int expected_w = (rotation_turns & 1) ? buffer->height : buffer->width;
-        int expected_h = (rotation_turns & 1) ? buffer->width : buffer->height;
-        if (expected_w != tap->surface_w || expected_h != tap->surface_h) {
-            tap->skipped++;
-            tap->skip_geometry++;
-            log_skip_reasons_locked(tap);
-            if (!tap->geometry_warned) {
-                tap->geometry_warned = true;
-                LOGI("holding frames until geometry settles: buffer %dx%d vs surface %dx%d",
-                     expected_w, expected_h, tap->surface_w, tap->surface_h);
-            }
-            pthread_mutex_unlock(&tap->lock);
-            return 1;
-        }
+    /* The buffer's shape is not the surface's shape, and it is not supposed to
+     * be: the surface is sized from the window (2640x1216 view, streamed at
+     * 1920x884) while the buffer is the desktop's own resolution (1920x1200).
+     * The blit therefore fits instead of fills -- see the viewport below -- so
+     * a difference in shape is normal and must not hold the frame. Only a
+     * degenerate buffer is worth dropping. */
+    int expected_w = (rotation_turns & 1) ? buffer->height : buffer->width;
+    int expected_h = (rotation_turns & 1) ? buffer->width : buffer->height;
+    tap->last_src_w = expected_w;
+    tap->last_src_h = expected_h;
+    if (expected_w <= 0 || expected_h <= 0) {
+        tap->skipped++;
+        tap->skip_geometry++;
+        log_skip_reasons_locked(tap);
+        pthread_mutex_unlock(&tap->lock);
+        return 1;
     }
 
     /* The dma-buf is already the consumer's; importing it costs no copy, and the
@@ -565,6 +565,28 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
 
     GLfloat rot[4], off[2];
     turn_transform(rotation_turns, rot, off);
+
+    /* Fit the buffer inside the surface and centre it. A full-surface viewport
+     * stretches, and 1920x1200 into 1920x884 is a 26% vertical squash that a
+     * viewer reads as "the fonts are wrong" long before they can name it. The
+     * bars are the same bars the phone shows, because the app letterboxes the
+     * desktop into the window for the same reason. */
+    int vp_w = tap->surface_w;
+    int vp_h = tap->surface_h;
+    if (vp_w > 0 && vp_h > 0) {
+        if ((long long)vp_w * expected_h <= (long long)vp_h * expected_w) {
+            /* Bounded by the width: bars above and below. */
+            vp_h = (int)((long long)vp_w * expected_h / expected_w);
+        } else {
+            /* Bounded by the height: bars left and right. */
+            vp_w = (int)((long long)vp_h * expected_w / expected_h);
+        }
+        if (vp_w < 1) vp_w = 1;
+        if (vp_h < 1) vp_h = 1;
+    }
+    glViewport((tap->surface_w - vp_w) / 2, (tap->surface_h - vp_h) / 2, vp_w, vp_h);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
 
     glUseProgram(tap->program);
     glUniformMatrix2fv(tap->u_rot, 1, GL_FALSE, rot);

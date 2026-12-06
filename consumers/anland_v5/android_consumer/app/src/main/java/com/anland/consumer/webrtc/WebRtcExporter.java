@@ -16,6 +16,7 @@ import org.webrtc.DefaultVideoEncoderFactory;
 import org.webrtc.EglBase;
 import org.webrtc.IceCandidate;
 import org.webrtc.IceCandidateErrorEvent;
+import org.webrtc.Logging;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
 import org.webrtc.PeerConnection;
@@ -97,6 +98,12 @@ final class WebRtcExporter implements SignalingServer.Answerer {
     private volatile RemoteInput input;
     private volatile CountDownLatch iceGathered;
     private volatile boolean captureActive;
+    /* Every candidate libwebrtc gathered for the current answer, kept before
+     * the SDP is pruned to the viewer's subnet. "The hotspot produced no port"
+     * and "the port was pruned away" need opposite fixes, and the answer SDP
+     * alone cannot tell them apart. */
+    private final List<String> gathered = Collections.synchronizedList(new ArrayList<String>());
+    private volatile String answerSdp = "";
 
     /* The display's buffer geometry before rotation, plus the quarter-turn the
      * display path applies on scanout. The capture side needs both: an odd turn
@@ -140,18 +147,37 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         return server;
     }
 
+    /** Candidates gathered for the current answer, before subnet pruning. */
+    List<String> gatheredCandidates() {
+        synchronized (gathered) {
+            return new ArrayList<>(gathered);
+        }
+    }
+
+    /** The answer SDP actually handed to the viewer. */
+    String answerSdp() {
+        return answerSdp;
+    }
+
     synchronized void start(int port, String token) throws Exception {
         if (started)
             return;
 
         if (!factoryInitialized) {
             AllNetworksDetector.install(context);
+            // The address fix below depends on something answering on 3478.
+            // Started before any peer exists so a gather never races it.
+            StunResponder.ensureStarted();
             // Once per process: libwebrtc's global initialisation is not
             // reference counted, and a second call after a stop would leak.
             PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
                             .setEnableInternalTracer(false)
                             .createInitializationOptions());
+            // ICE failures are silent otherwise: libwebrtc logs why a network got
+            // no UDP port only through its own logger, and that logger is off by
+            // default. LS_INFO is what portallocator needs to say it.
+            Logging.enableLogToDebugOutput(Logging.Severity.LS_INFO);
             factoryInitialized = true;
         }
 
@@ -254,6 +280,10 @@ final class WebRtcExporter implements SignalingServer.Answerer {
         if (!started)
             return;
         started = false;
+        // Back to the system default: leaving the process pinned would follow
+        // the app around after streaming stops.
+        ViewerNetwork.unbind(context);
+        boundAddress = null;
         if (server != null) {
             server.stop();
             server = null;
@@ -311,9 +341,36 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             // down first keeps one screen with one encoder, the same rule the
             // app applies to its own display exporters.
             disposeConnectionLocked();
+            gathered.clear();
+            answerSdp = "";
+            // Pin the process to the interface the viewer reached us on, before
+            // any socket exists. Measured without it: libwebrtc created the port
+            // for the hotspot network but the socket's local address was the
+            // cellular one, so every STUN packet went out the wrong interface and
+            // the connection timed out after 15 s.
+            ViewerNetwork.Binding bound = ViewerNetwork.bind(context, viewerHost);
+            boundAddress = bound != null ? bound.address : null;
+            Log.i(TAG, "viewer " + viewerHost + " bound to " + boundAddress);
 
-            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(
-                    Collections.<PeerConnection.IceServer>emptyList());
+            // No relay: the viewer is on the same hotspot subnet, so a direct
+            // pair is the only thing worth gathering.
+            //
+            // The bound address, however, doubles as a self-addressed STUN
+            // server when we are pinned to an interface. libwebrtc binds its
+            // UDP ports to the wildcard address and takes the candidate address
+            // from the socket's resolved local address; a socket that has not
+            // sent anything yet resolves to 0.0.0.0, and a 0.0.0.0 candidate is
+            // discarded before it reaches the SDP. One packet sent to ourselves
+            // on that interface resolves the source address to 10.95.177.9
+            // before gathering, which is what puts a usable candidate in the
+            // answer.
+            List<PeerConnection.IceServer> iceServers = Collections.emptyList();
+            if (boundAddress != null) {
+                iceServers = Collections.singletonList(PeerConnection.IceServer
+                        .builder("stun:" + boundAddress + ":" + StunResponder.PORT)
+                        .createIceServer());
+            }
+            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(iceServers);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
             config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
@@ -357,6 +414,7 @@ final class WebRtcExporter implements SignalingServer.Answerer {
             if (local == null || local.description == null)
                 throw new IOException("no local description after gathering");
             String pruned = SdpCandidates.onlyTheViewerSubnet(local.description, viewerHost);
+            answerSdp = pruned;
             Log.i(TAG, "answered offer, " + local.description.length() + " bytes of SDP"
                     + (pruned.length() == local.description.length() ? "" : " (pruned)"));
             return pruned;
@@ -473,6 +531,12 @@ final class WebRtcExporter implements SignalingServer.Answerer {
 
         @Override
         public void onIceCandidate(IceCandidate candidate) {
+            if (candidate == null || candidate.sdp == null)
+                return;
+            String line = (candidate.sdpMid != null ? candidate.sdpMid : "-")
+                    + "/" + candidate.sdpMLineIndex + " " + candidate.sdp;
+            gathered.add(line);
+            Log.i(TAG, "candidate " + line);
         }
 
         @Override
