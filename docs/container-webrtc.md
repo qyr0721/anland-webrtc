@@ -118,3 +118,39 @@ http://10.95.177.9:8190/?token=48d3aaac8bc88ec0
 - 竖屏比例：容器 anland-1 输出固定 1920x1200，手机是 2640x1216 竖屏。
   容器方案里可以让 WebRTC 直接输出 1216x1920，避开 anland 的 mode 限制。
 - 输入回传：DataChannel 已 open，但还没接到容器里的 KDE（要跑 uinput）。
+
+## 2026-12-06 20:00 追加：容器内 consumer 验证通过
+
+**容器内可以直接当 anland consumer，Android App 完全不需要了。**
+
+实测（ubuntu2 容器，uid=0，`/run/display.sock`）：
+
+```
+connect(/run/display.sock) rc=0
+set_screen_info(1216x1920 fmt=0) rc=0
+broker 日志:
+  consumer deposited 5 fds
+  fds delivered to producer
+  screen info 1216x1920 fmt=0
+```
+
+意义：
+- 容器 root 满足 broker 的 uid==0 鉴权；
+- `connect_to_deamon()` 是纯 POSIX Unix socket，1384 行 C 代码可直接 gcc 编译
+  （容器里 apt install build-essential 即可）；
+- screen info 由 consumer 指定，所以竖屏 1216x1920 绕开了 KWin 后端固定 1920x1200 的问题；
+- producer（KWin）把帧渲染进容器提供的 dma-buf，**画面从这一刻起就在容器里**。
+
+完整链路（已验证前 3 段）：
+
+```
+容器内 KWin(producer) → 容器 consumer (dma-buf) → [待移植] EGL 导入 → aiortc → DNAT → 浏览器
+  ✅                      ✅                        ⬜              ✅      ✅       ✅
+```
+
+剩余工作：
+1. 把 `webrtc_tap.c` 的 EGL 导入从 Android 版改写为 Mesa 版：
+   Android 用 `eglCreateImageKHR` + `GL_TEXTURE_EXTERNAL_OES` + `ANativeWindowBuffer`；
+   容器里要用 `EGL_LINUX_DMA_BUF_EXT` + `glReadPixels` 或 dma-buf → memfd → aiortc。
+2. C consumer 持续收帧 → 通过共享内存/socket 把 RGB 帧喂给 Python aiortc。
+3. DataChannel 输入经 uinput 回容器 KDE。
