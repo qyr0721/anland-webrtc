@@ -80,12 +80,21 @@ sh tools/build-env-i.sh :app:assemblePlainRelease
    ```
    `webrtc_tap` 的 `errors` 计数在涨 = dma-buf 导入被 gralloc 拒绝 → 按 `HANDOFF.md`
    §5.3① 的三级预案走（先加 lock 再导入 → 退回 CPU 拷贝 → 改 Surface usage）。
-2. **虚拟屏 / headless sink**（与 Droidspaces、Sunshine 整合的方向，**已调研成文**）：
-   见 [`docs/droidspaces-virtual-display-sunshine.md`](docs/droidspaces-virtual-display-sunshine.md)。
-   一句话结论：anland 的消费侧契约 `push_dmabufs(fds, buf_info)` 与 Surface 无关，
-   所以可以写一个**不开 App、不亮屏**的 headless sink 自己分配 dma-buf；
-   真正难的是 **Sunshine 在 Android 上没有硬件编码器**（无 MediaCodec 后端，VAAPI 在 Adreno 不存在），
-   需先跑 `sh tools/probe-device.sh` 看设备是否暴露 `VK_KHR_video_encode_*`。
+2. **虚拟屏 / headless sink**（Droidspaces + Sunshine 方向，**已按源码重写成稿**）：
+   先读 [`docs/droidspaces-gpu-and-anland.md`](docs/droidspaces-gpu-and-anland.md)
+   （Droidspaces v7.3.0 源码级核对），再读
+   [`docs/droidspaces-virtual-display-sunshine.md`](docs/droidspaces-virtual-display-sunshine.md)。
+   三句话结论：
+   - **虚拟屏不用造**：`kwin_wayland --anland` 是 KWin 的一个独立平台后端
+     （`producers/kde/anland_backend/`，surfaceless EGL，无 DRM/KMS），只缺一个 consumer
+     提供 dma-buf —— 而 `push_dmabufs` 的缓冲**就是 consumer 自己分配的**（纯 POSIX，无 Surface）。
+   - **Sunshine 采集可零代码**：它自带 `kwingrab`（KWin → `zkde_screencast` → PipeWire），
+     Sunshine 放容器里原生跑（官方有 aarch64 构建），别想着移植到 bionic。
+   - **只有编码是真难点**：VAAPI/Vulkan Video 在 Adreno 上都不成立；正路是 Droidspaces 已经
+     镜像进容器的 **Venus V4L2 M2M 编码节点**（`gpu.c` 专门为 ffmpeg `v4l2m2m` 探测 `/dev/video*`）。
+     想最快拿到硬件编码，还有路线 D：Android 侧 headless sink + `MediaCodec.createInputSurface()`
+     + 现有 libwebrtc，等于把本项目去掉"App 窗口"这一层。
+   上机前先跑 `sh tools/probe-device.sh`。
 3. 去掉 GPU→CPU 回读：`HardwareVideoEncoderFactory` 开 surface 模式，或 tap 直接画进
    MediaCodec 的 input Surface（连 `DisplayCapturer` 都可省）。性能上最大的一笔。
 4. STUN/TURN：`RTCConfiguration.iceServers`。现在只走 LAN host candidate。

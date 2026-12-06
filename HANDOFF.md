@@ -524,9 +524,16 @@ platform-36 / build-tools 36.0.0 / ndk 29.0.13113456 / cmake 3.22.1）。
 - `doc/WebRTC_zh.md`：功能说明、构建、使用、限制（用户视角，可直接发给使用者）。
 - `docs/droidvm-findings.md`：DroidVM 调研原始记录（发现路径、关键文件、结论）。
 - `docs/verification.md`：本次每一项「已核实」的具体依据与核对命令。
-- `docs/droidspaces-virtual-display-sunshine.md`：**Droidspaces 的 GPU 通路 + 虚拟屏 + Sunshine
-  可行性**调研与设计（含方案对比、分阶段计划、风险）。要往「不开 App / 不亮屏 / Moonlight
-  客户端」方向走时，先读这份。
+- `docs/droidspaces-gpu-and-anland.md`：**Droidspaces 源码级核对**（v7.3.0 / `7bf4efab`）——
+  `--gpu` vs `--hw-access` 镜像了什么、kgsl/freedreno 环境、anland broker 的两条 `SO_PEERCRED`
+  鉴权、**缓冲由 consumer 分配**（这条旧稿写反了）、KWin 的 `anland` 平台后端是无 DRM/KMS 的
+  headless 后端。要判断"能不能绕开 App / 能不能拿硬件编码器"时，先读这份。
+- `docs/droidspaces-virtual-display-sunshine.md`：**虚拟屏 + Sunshine 串流设计与可行性**
+  （2026-12-06 按源码重写）。关键结论：① `kwin_wayland --anland` 本身就是虚拟屏，只缺一个
+  consumer 提供缓冲；② Sunshine 的采集可零代码接入（自带 `kwingrab`：KWin→zkde_screencast→
+  PipeWire）；③ 编码是唯一硬骨头，Droidspaces 已把 Venus 的 V4L2 M2M 编码节点镜像进容器
+  （`gpu.c` 专为 ffmpeg `v4l2m2m` 探测 `/dev/video*`），那是接硬件编码的正路；VAAPI/Vulkan
+  Video 在 Adreno 上都不成立。含 A/B/C/D 四条路线对比、分阶段验收、10 条风险。
 - `tools/probe-device.sh`：上面前的设备能力探测（GPU 节点、MediaCodec 编码器、
   `VK_KHR_video_encode_*`、anland socket 现场），决定走哪条编码路线。
 - `patches/0001-anland-webrtc.patch`：与 commit 等价的独立补丁。
