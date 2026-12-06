@@ -125,13 +125,22 @@ AHardwareBuffer**，它只转发 fd。所以"buffer 由谁分配"是纯粹的消
 
 要点：
 
+- **sink 必须以 root 身份连 broker**。Droidspaces 内嵌的那份 broker 不是上游原样：
+  `src/android/anland/display_daemon.c` 加了角色认证——consumer 要求 `SO_PEERCRED.uid == 0`
+  （原文理由：App 通过 su helper 递 fd 后 helper 就退出了，只能校验 uid，查不了 pid），
+  producer 要求 PID namespace 与守护进程不同（`peer_in_container()`）。普通用户身份的 sink 会被丢弃。
+  更麻烦的是：**如果 sink 跑在容器里并想当 consumer，uid 检查在容器 namespace 里未必是 0**，
+  需要实测；否则只能把 sink 放 Android 侧（root daemon，和现有 `virtual-drm-daemon` 同级）。
+- **同一时刻只有一个 consumer、一个 producer**（`ctx->consumer` / `ctx->producer` 单实例，
+  单线程 epoll）。想同时喂 WebRTC 和 Sunshine，必须在 sink 内部做 tee（一份 dma-buf 给两个
+  编码器），不能开两个消费端。
 - **buffer 分配**用 `AHardwareBuffer_allocate`（NDK 公开 API，走平台 gralloc，能带 UBWC，
   这对 KGSL 渲染性能重要）或 `libdmabufheap`；导出 fd 用 native_handle（私有但稳定）。
   直接 `open("/dev/dma_heap/system")` + `DMA_HEAP_IOCTL_ALLOC` 也能拿到 fd，**但没有 UBWC**，
   Adreno 渲染会退回非压缩路径，帧率会掉——只在探测阶段用作兜底。
-- **sink 放哪里**：libdisplay_consumer 是可移植的，所以 sink 可以放 Android 侧（root daemon，
-  和现有的 `virtual-drm-daemon` 同级），也可以放容器里。放 Android 侧的好处是能直接调
-  MediaCodec；放容器里的好处是能直接和 Sunshine 同进程/同 socket，且不需要 root 权限面。
+- **sink 放哪里**：libdisplay_consumer 是可移植的，所以 sink 可以放 Android 侧（root daemon），
+  也可以放容器里（但受上面 uid 检查约束）。放 Android 侧的好处是能直接调 MediaCodec；
+  放容器里的好处是能和 Sunshine 同进程，且不需要额外的跨 ABI 桥。
 - **不需要 App、不需要亮屏、不需要 SurfaceFlinger**：帧从不进 BufferQueue，屏幕是否点亮、
   App 是否在前台都不影响。这是用户要的"虚拟屏"。
 - 分辨率/刷新率由 sink 的 `set_screen_info()` 决定，与手机物理屏解耦（可以做 1080p/1440p 任意档）。
@@ -275,7 +284,12 @@ MediaCodec 编码器列表、Sunshine 依赖、anland socket。验收：明确 V
    而不是开两个消费端。
 6. **HDR**：现有 WebRTC 路径对 10bit 直接跳过；Sunshine 的 Vulkan/VAAPI 路径对 10bit 有
    自己的处理，`buf_info.format` 要映射到 DRM fourcc。
-7. 全部未上机。以上每条判断都基于源码阅读，不是实测。
+7. **握手 fd 数量两版不一致**（写 sink 前必须核对）：上游 `display_daemon.c` 接受
+   `fd_count >= MAX_FDS - 1`（=4，正好是 `DISPLAY_DIRECT_FDS` 的 4 个直连 fd），而
+   Droidspaces 内嵌版 `deposit()` 要求 `nfds == MAX_FDS`（=5，否则打印
+   "consumer hello with N fds, expected 5: ignored" 并丢弃）。sink 要按**实际连的
+   哪个 broker** 对齐，不能照抄一种。这条我没在设备上验证过，属于阅读代码得出的疑点。
+8. 全部未上机。以上每条判断都基于源码阅读，不是实测。
 
 ---
 
