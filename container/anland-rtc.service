@@ -1,0 +1,16 @@
+[Unit]
+Description=anland WebRTC signalling + sender (aiortc)
+After=anland-sink.service network-online.target
+Requires=anland-sink.service
+
+[Service]
+Type=simple
+Environment=RTC_PORT=8190
+Environment=RTC_FPS=30
+Environment=RTC_ADVERTISE=10.95.177.9
+ExecStart=/opt/rtc/start.sh sender
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

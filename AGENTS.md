@@ -12,13 +12,25 @@
 
 ## 现在是什么状态
 
-| 项 | 状态 |
+**两条路，别走错：**
+
+| 路线 | 状态 |
 |---|---|
-| 代码 | 完成。全部改动 = `git diff 457a396 HEAD`（19 文件，+2955/−4） |
-| 编译 | **已通过**（JDK 17 / SDK 36 / NDK 29 / Gradle 8.11.1，`clean` 全量重建也过） |
-| 产物 | `app-plain-release-unsigned.apk` 6.4MB（arm64-v8a），需 `apksigner` 签名才能装 |
-| 真机 | **未验证**。未跑过一次串流，未测过延迟/发热 |
-| 卡点 | 设备上 `eglCreateImageKHR` 能否导入跨进程 dma-buf（只能上机看） |
+| **A. 容器内端点（现在的主线）** | **已跑通真机**：容器里 KWin → C sink（自分配 dma-buf、mmap 读帧、RGBA→I420）→ `/dev/shm` 环 → aiortc → 浏览器；输入走 DataChannel → `push_input_event` 回 KWin。见 [`docs/container-webrtc.md`](docs/container-webrtc.md)。代码在 `container/`，**不需要 EGL，也不需要 uinput**。 |
+| B. Android App 内 libwebrtc | 已上机点亮（见 `HANDOFF.md` §真机实测），但**手机开热点时不可用**：`wlan2` 被标 `LOCAL_NETWORK`，libwebrtc 的 NetworkMonitor 不给它候选，ICE 永远 checking。这是路线 A 存在的原因。 |
+
+路线 A 的构成：
+
+| 文件 | 职责 |
+|---|---|
+| `container/anland_sink.c` | headless consumer：`/dev/dma_heap/system` 分配 buffer、`select_dmabuf`/`wait_render_done`、mmap 读像素、I420 转换、shm 发布、输入桥（`push_input_event`） |
+| `container/frame_source.py` | shm 环读端，包成 aiortc `VideoStreamTrack`（最新帧胜出） |
+| `container/rtc_sender.py` | 信令 + PeerConnection + 输入翻译（DataChannel JSON → 文本行 → sink） |
+| `container/viewer.html` | 观看页：H.264 优先、object-fit contain 的坐标归一化、evdev 键表、指针/滚轮/键盘 |
+| `container/start.sh` / `anland-*.service` | 容器内 systemd 启动（sink 与 sender 分开，sink 必须活过观看端） |
+| `container/host-net.sh` | 宿主 DNAT + 策略路由（**重启即失，需重跑**） |
+| `container/client_test.py` | 容器内自测：不依赖浏览器就能验证发送端 |
+
 
 ## 两步把工程恢复到能编译（Windows 检出必做）
 

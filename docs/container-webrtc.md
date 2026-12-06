@@ -154,3 +154,86 @@ broker 日志:
    容器里要用 `EGL_LINUX_DMA_BUF_EXT` + `glReadPixels` 或 dma-buf → memfd → aiortc。
 2. C consumer 持续收帧 → 通过共享内存/socket 把 RGB 帧喂给 Python aiortc。
 3. DataChannel 输入经 uinput 回容器 KDE。
+
+---
+
+## 2026-12-06 20:45 追加：真实画面 + 输入已打通（上面三项全部完成，且都不需要 EGL / uinput）
+
+```
+容器 KWin (producer, llvmpipe)
+   │ 渲染进 consumer 自己分配的 dma-buf
+   ▼
+/opt/anland/sink (C, consumer)            ← container/anland_sink.c
+   ├─ /dev/dma_heap/system 分配 3 × 1216x1920 ABGR8888，mmap 常驻
+   ├─ select_dmabuf → wait_render_done(render fence) → 直接读像素
+   ├─ RGBA8888 → I420（BT.601）
+   └─ 发布到 /dev/shm/anland_frames（3 槽、seqlock 式最新帧环）
+        │
+        ▼
+rtc_sender.py (aiortc)  ── libx264/H.264 ── SRTP ──▶ 浏览器 <video>
+        ▲
+        └─ DataChannel JSON → /tmp/anland_input.sock (SOCK_DGRAM)
+             → sink: InputEvent → push_input_event() → KWin
+```
+
+三个决定，都是把 Android 版的复杂度砍掉而不是搬过来：
+
+1. **不要 EGL**。Android 版必须 `eglCreateImageKHR`，是因为 buffer 属于
+   SurfaceFlinger，消费者只是借来看。容器里 buffer 是**自己**从 dma_heap 分配的，
+   于是可以 `mmap` 直读 —— 而且容器里 EGL 只有 llvmpipe（`GBM platform:
+   eglInitialize failed`，ZINK 选不到 pdev），本来也没有 GPU 能留住像素。
+   HANDOFF §5.3① 那个「最高风险、只能上机看」的导入问题，在这条路径上**不存在**。
+2. **不要 uinput**。consumer 本来就能给 producer 发 `INPUT_TYPE_*`，这是既有 wire
+   协议（Android 版的触摸/键盘路径就是这么走的）。所以输入是
+   `push_input_event()`，不新建虚拟设备、不碰 KWin 的 libinput。
+3. **不改协议、不改 daemon、不改 producer**。daemon 与 `libdisplay_*` 一行没动。
+
+### 实测（PKX110，热点 10.95.177.9，PC 10.95.177.86）
+
+| 项 | 结果 |
+|---|---|
+| sink 出帧 | 8 秒渲染 414 帧（~52 fps 生产）、按 30 fps 闸门发布 187 帧、fence 超时 0 |
+| 浏览器 | Edge：`connected` / 1216×1920 / 30 fps / RTT 5 ms / H.264（`CIT01_96`） |
+| 画面 | 真实 Kubuntu 26.04 锁屏，竖屏不变形，无黑屏 |
+| 输入 | 移动/点击/滚轮/键盘 13 个事件全部到达；锁屏被唤醒、密码框获得焦点、光标可见 |
+| 容器内自测 | `container/client_test.py`：6 秒 179 帧，证明发送端本身没问题 |
+| CPU（单核%） | kwin 98（llvmpipe 软件合成，与本方案无关）、sink 32、python 27 |
+
+### 跑起来
+
+```sh
+# 容器内（systemd，enable 后随容器启动）
+systemctl enable --now anland-sink.service anland-rtc.service
+
+# 宿主（root）：DNAT + 策略路由，重启手机后必须重跑
+sh /path/to/container/host-net.sh 10.95.177.9 172.28.188.53 8190 add
+```
+
+浏览器打开 `http://10.95.177.9:8190/?token=<RTC_TOKEN>`。默认
+`RTC_TOKEN=48d3aaac8bc88ec0`，`RTC_BITRATE=6000000`（aiortc 默认 1 Mbps 会把
+1216×1920 糊成一片，所以启动时改了 `codecs.h264.DEFAULT_BITRATE/MAX_BITRATE`）。
+
+### 调试入口
+
+| 位置 | 看什么 |
+|---|---|
+| `/tmp/sink.log` | `dmabuf[i] fd=… mapped=…`、`input bridge listening`、退出时的 `rendered/published/timeouts/input` |
+| `/tmp/rtc.log` | `frame source: … 3 slots`、`track frames=… seq=…`、`connection …` |
+| `GET /api/info` | `frames.seq` 在涨 = sink 在发帧；`input_events` 在涨 = 输入到达 |
+| 浏览器 DevTools | `pc.getStats()` 的 `inbound-rtp.frameWidth/framesPerSecond` |
+
+判据：**`frames.seq` 不涨 → sink 没拿到帧（看 sink.log）；`input_events` 涨但桌面
+没反应 → 坐标/键码映射；画面糊 → 码率。**
+
+### 仍然没做
+
+- **宿主规则不持久**：`iptables`/`ip rule` 重启即失。正解是 Droidspaces `--port`
+  启动参数（替代 DNAT）+ 一条开机脚本补 `ip rule`（策略路由它替代不了）。
+- **容器不开机自启**（`run_at_boot=0`），要连就得先起容器。
+- **单观看端**、令牌明文、HTTP 无 TLS（局域网够用）。
+- **码率策略**：静态画面 ~2 Mbps，一旦变化冲到 17 Mbps。要么按需编码（只在
+  damage 时发），要么把分辨率降到 810×1280 换帧率。
+- **触摸语义**：现在走绝对指针（桌面用法）；手机竖屏观看想用手指直接点时，
+  观看页要改发 `t:"touch"`，sink 侧已经支持（`T` 行 → `INPUT_TYPE_TOUCH` +
+  `TOUCH_FRAME`），只是当前 viewer 没启用。
+

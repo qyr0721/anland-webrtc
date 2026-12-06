@@ -1,0 +1,18 @@
+[Unit]
+Description=anland consumer sink (dma-buf -> I420 shm ring)
+After=graphical.target
+# The compositor must be up: the sink is a consumer and the producer renders
+# into the buffers it registers.
+After=plasma-kwin_wayland.service
+Wants=plasma-kwin_wayland.service
+
+[Service]
+Type=simple
+ExecStart=/opt/rtc/start.sh sink
+Restart=always
+RestartSec=2
+# Frames are copied out with the CPU; keep it off the cores the compositor uses.
+Nice=-2
+
+[Install]
+WantedBy=multi-user.target

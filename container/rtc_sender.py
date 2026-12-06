@@ -1,33 +1,123 @@
 #!/opt/rtc/bin/python
 """Minimal WebRTC sender for anland/Droidspaces, running INSIDE the container.
 
-The point: Android's NetworkMonitor filters out LOCAL_NETWORK (hotspot)
-interfaces, so a WebRTC sender in the Android app can never advertise the
-hotspot address. Inside the container we have a plain Linux network stack:
-aiortc binds to 0.0.0.0 and advertises whatever the STUN/signalling says.
+Why here and not in the Android app: Android's NetworkMonitor filters out
+LOCAL_NETWORK (hotspot) interfaces, so a WebRTC sender in the app can never
+advertise the hotspot address. Inside the container we have a plain Linux
+network stack: aiortc binds to 0.0.0.0 and advertises whatever we rewrite into
+the SDP.
 
-Signalling is the same shape as the app's existing viewer: GET / for the page,
-POST /offer with an SDP offer, JSON answer back. DataChannel is reserved for
-input relay later.
+Frame source: container/anland_sink.c is an anland consumer -- it allocates the
+dma-bufs, the compositor (KWin) renders into them, and the sink publishes I420
+frames into /dev/shm/anland_frames. RTC_SOURCE=pattern falls back to the ffmpeg
+test pattern, which is what the PoC used before the sink existed.
+
+Input: the viewer's DataChannel carries JSON lines; they are translated here
+into one short text line per event and sent to the sink over a Unix datagram
+socket, because the sink owns the display context and is the only side that can
+call push_input_event().
+
+Signalling: GET / for the viewer page, POST /offer with an SDP offer, JSON answer
+back.
 """
 import asyncio
 import json
+import logging
 import os
-import sys
+import socket
+
 from aiohttp import web
 
-from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
-from aiortc.contrib.media import MediaRelay
-from aiortc.mediastreams import MediaStreamError
+logging.basicConfig(level=os.environ.get("RTC_LOGLEVEL", "INFO"),
+                    format="%(levelname)s %(name)s: %(message)s")
 
-TOKEN = "48d3aaac8bc88ec0"
+# aiortc clamps the encoder to MAX_BITRATE; a 1216x1920 stream needs more than the
+# 1 Mbps default or everything smears. Patch before any PC is created.
+from aiortc import codecs as _codecs
+_codecs.h264.DEFAULT_BITRATE = int(os.environ.get("RTC_BITRATE", "6000000"))
+_codecs.h264.MAX_BITRATE = max(_codecs.h264.DEFAULT_BITRATE, 20000000)
+
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.contrib.media import MediaPlayer
+
+import frame_source
+
+TOKEN = os.environ.get("RTC_TOKEN", "48d3aaac8bc88ec0")
 PORT = int(os.environ.get("RTC_PORT", "8190"))
+FPS = int(os.environ.get("RTC_FPS", "30"))
+SHM = os.environ.get("RTC_SHM", "/dev/shm/anland_frames")
 # The address browsers should connect to: the phone's hotspot IP, reachable
 # through Droidspaces --port forwarding. If unset, aiortc advertises the
 # container IP (only useful from inside / same bridge).
 ADVERTISE = os.environ.get("RTC_ADVERTISE", "")
+SOURCE = os.environ.get("RTC_SOURCE", "auto")
+INPUT_SOCK = os.environ.get("RTC_INPUT_SOCK", "/tmp/anland_input.sock")
+
+WHEEL_STEP = 10.0  # one notch is 10 axis units, same as the app's ImmersiveMode
 
 pcs = set()
+
+
+class InputBridge:
+    """DataChannel JSON -> one short text line per event for the C sink.
+
+    Datagrams keep input off the frame path: a dropped event is better than a
+    stalled stream, and the sink can restart without the sender noticing.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self.sent = 0
+
+    def send(self, line):
+        try:
+            self.sock.sendto(line.encode(), self.path)
+            self.sent += 1
+        except OSError:
+            pass  # sink restarting; the next event will land
+
+    def handle(self, text):
+        for raw in text.splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                print("input: unparseable", raw, flush=True)
+                continue
+            kind = ev.get("t")
+            if kind == "move":
+                self.send("M %.5f %.5f" % (ev.get("x", 0), ev.get("y", 0)))
+            elif kind == "btn":
+                self.send("B %d %d" % (int(ev.get("b", 0x110)), 1 if ev.get("p") else 0))
+            elif kind == "wheel":
+                dy = float(ev.get("dy", 0))
+                dx = float(ev.get("dx", 0))
+                if dy:
+                    self.send("A 0 %f 0" % (dy * WHEEL_STEP))
+                if dx:
+                    self.send("A 1 %f 0" % (dx * WHEEL_STEP))
+            elif kind == "key":
+                self.send("K %d %d" % (int(ev.get("k", 0)), 1 if ev.get("a") else 0))
+            elif kind == "touch":
+                self.send("T %d %d %.5f %.5f" % (int(ev.get("a", 2)), int(ev.get("id", 0)),
+                                                 ev.get("x", 0), ev.get("y", 0)))
+            elif kind == "text":
+                payload = ev.get("s", "")
+                if payload:
+                    self.send("S " + payload.replace("\n", " "))
+
+
+input_bridge = InputBridge(INPUT_SOCK)
+
+
+def pick_source():
+    if SOURCE in ("pattern", "anland"):
+        return SOURCE
+    return "anland" if frame_source.probe(SHM).get("ok") else "pattern"
 
 
 async def index(request):
@@ -40,7 +130,28 @@ async def info(request):
         "app": "container-webrtc",
         "advertise": ADVERTISE,
         "connections": len(pcs),
+        "source": pick_source(),
+        "frames": frame_source.probe(SHM),
+        "input_events": input_bridge.sent,
     })
+
+
+def attach_source(pc):
+    """Attach the configured video source to a peer connection."""
+    if pick_source() == "anland":
+        track = frame_source.AnlandFrameSource(SHM, fps=FPS)
+        pc.addTrack(track)
+        return track
+
+    player = MediaPlayer(
+        "/opt/rtc/testpattern.y4m", format="yuv4mpegpipe",
+        options={"framerate": str(FPS)},
+        loop=True)
+    if player.audio:
+        pc.addTrack(player.audio)
+    if player.video:
+        pc.addTrack(player.video)
+    return player
 
 
 async def offer(request):
@@ -50,25 +161,20 @@ async def offer(request):
     body = await request.json()
     pc = RTCPeerConnection()
     pcs.add(pc)
+    track = None
 
     @pc.on("connectionstatechange")
     async def on_state():
         print("connection", pc.connectionState, flush=True)
         if pc.connectionState in ("failed", "closed"):
+            if track is not None and hasattr(track, "stop"):
+                track.stop()
             await pc.close()
             pcs.discard(pc)
 
-    # A synthetic black/video test source first: proves signalling + ICE.
-    # Replace with the anland frame source once this works.
-    from aiortc.contrib.media import MediaPlayer
-    player = MediaPlayer(
-        "/opt/rtc/testpattern.y4m", format="yuv4mpegpipe",
-        options={"framerate": "30"},
-        loop=True)
-
     @pc.on("track")
-    def on_track(track):
-        print("track", track.kind, flush=True)
+    def on_track(t):
+        print("track", t.kind, flush=True)
 
     @pc.on("datachannel")
     def on_datachannel(channel):
@@ -76,13 +182,9 @@ async def offer(request):
 
         @channel.on("message")
         def on_message(msg):
-            print("input", msg, flush=True)
+            input_bridge.handle(msg if isinstance(msg, str) else msg.decode("utf-8", "replace"))
 
-    if player.audio:
-        pc.addTrack(player.audio)
-    if player.video:
-        pc.addTrack(player.video)
-
+    track = attach_source(pc)
     await pc.setRemoteDescription(RTCSessionDescription(
         sdp=body["sdp"], type=body["type"]))
     answer = await pc.createAnswer()
@@ -114,7 +216,8 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    print("signalling on 0.0.0.0:%d advertise=%s" % (PORT, ADVERTISE), flush=True)
+    print("signalling on 0.0.0.0:%d advertise=%s source=%s fps=%d shm=%s"
+          % (PORT, ADVERTISE, pick_source(), FPS, SHM), flush=True)
     await asyncio.Event().wait()
 
 
