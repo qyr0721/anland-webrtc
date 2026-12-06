@@ -2730,6 +2730,13 @@ public class MainActivity extends Activity
     // Floating mode: the soft keyboard overlays the display, so the surface
     // keeps its full size (target 0). Default mode: shrink it above the IME.
     private void relayout() {
+        // A configuration change can arrive after the surface view has already
+        // been torn down (onStop, a failed session start, or a display coming
+        // back while no pipeline exists). relayout() then runs on a null field
+        // and the Activity dies with an NPE on SurfaceView.getLayoutParams(),
+        // which is exactly what a rotation or a HOME press used to trigger.
+        if (surfaceView == null)
+            return;
         int target = mKeyboardFloating ? 0 : mImeBottom;
 
         FrameLayout.LayoutParams lp =
