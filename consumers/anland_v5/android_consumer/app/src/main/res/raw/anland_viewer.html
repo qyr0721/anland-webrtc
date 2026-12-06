@@ -147,6 +147,13 @@ function preferH264(transceiver) {
 }
 
 async function connect() {
+  /* One session per page. The exporter keeps exactly one connection and tears
+   * the old one down when a new offer arrives, so a second connect() here does
+   * not open a second stream -- it kills the working one and leaves this page
+   * talking on a connection the phone has already replaced. The page connects
+   * by itself on load, so a click on "连接" has to be a no-op until then. */
+  if (pc && pc.connectionState !== "failed" && pc.connectionState !== "closed")
+    return;
   setMsg("正在协商…");
   var cfg = { iceServers: [], bundlePolicy: "max-bundle" };
   var connection = new RTCPeerConnection(cfg);
@@ -164,6 +171,10 @@ async function connect() {
     var state = connection.connectionState;
     if (state === "connected") {
       gate.style.display = "none";
+      /* Clear the handshake message: hiding the gate leaves its text in the
+       * document, so a stale "正在协商…" or a transient "连接失败" stays
+       * readable to anything that inspects the page. */
+      setMsg("");
       hud.classList.add("show");
       startStats();
     } else if (state === "failed" || state === "disconnected" || state === "closed") {

@@ -114,6 +114,13 @@ struct consumer_state {
      * thread feeds it, Java only attaches the destination and the on/off gate. */
     struct webrtc_tap *tap;
 
+    /* Why the tap saw no frame on a rendered one: the producer completed
+     * without a fence fd at all, or the fence did not signal inside the cap.
+     * Cumulative, reported in the pacing line. */
+    uint64_t tap_no_fence;
+    uint64_t tap_fence_timeout;
+    uint64_t tap_dup_failed;
+
     // Latest display refresh rate (milli-Hz) reported from Java. Read on
     // (re)connect to seed the producer; updated live by nativeSetRefreshRate.
     atomic_uint refresh_mhz;
@@ -331,7 +338,8 @@ static void pacing_report_if_due(struct consumer_state *s, uint64_t now_ns)
          "producer_wait_us(avg/max)=%llu/%llu(n=%llu) "
          "completion_to_queue_us(avg/max)=%llu/%llu(n=%llu) "
          "acquire_fence_us(avg/max)=%llu/%llu(n=%llu) "
-         "buffer_reuse_us(avg/max)=%llu/%llu(n=%llu)",
+         "buffer_reuse_us(avg/max)=%llu/%llu(n=%llu) "
+         "tap no_fence=%llu fence_timeout=%llu dup_failed=%llu",
          (unsigned long long)queue_fps,
          (unsigned long long)s->pacing.surface_queued,
          (unsigned long long)s->pacing.queue_failures,
@@ -347,7 +355,10 @@ static void pacing_report_if_due(struct consumer_state *s, uint64_t now_ns)
          (unsigned long long)s->pacing.acquire_fence_wait.count,
          (unsigned long long)pacing_mean_us(&s->pacing.buffer_reuse),
          (unsigned long long)(s->pacing.buffer_reuse.worst_ns / 1000ULL),
-         (unsigned long long)s->pacing.buffer_reuse.count);
+         (unsigned long long)s->pacing.buffer_reuse.count,
+         (unsigned long long)s->tap_no_fence,
+         (unsigned long long)s->tap_fence_timeout,
+         (unsigned long long)s->tap_dup_failed);
     memset(&s->pacing, 0, sizeof(s->pacing));
     s->pacing.interval_start_ns = now_ns;
 }
@@ -1511,17 +1522,31 @@ static void *render_thread_func(void *arg)
          * late; a missed deadline costs one frame of the stream and never a
          * frame of the screen. */
         if (s->tap && rendered == 1 && webrtc_tap_enabled(s->tap)) {
-            int cap_fence = rfence >= 0 ? fcntl(rfence, F_DUPFD_CLOEXEC, 0) : -1;
-            if (cap_fence >= 0) {
-                TracyCZoneN(zTap, "webrtc_tap", 1);
-                if (wait_for_render_fd(s, cap_fence, 8))
-                    webrtc_tap_capture(s->tap, anb, s->buffer_turns, completion_ns);
-                else
-                    webrtc_tap_note_skip(s->tap);
-                TracyCZoneEnd(zTap);
-                close(cap_fence);
+            if (rfence < 0) {
+                /* Rendered==1 with no fence at all: the producer has already
+                 * finished, so the pixels are stable and there is nothing to
+                 * wait on. Dropping this frame (the old behaviour) threw away
+                 * every unfenced completion, which is the normal case for a
+                 * compositor that renders synchronously into the target. */
+                s->tap_no_fence++;
+                webrtc_tap_capture(s->tap, anb, s->buffer_turns, completion_ns);
             } else {
-                webrtc_tap_note_skip(s->tap);
+                int cap_fence = fcntl(rfence, F_DUPFD_CLOEXEC, 0);
+                if (cap_fence < 0) {
+                    s->tap_dup_failed++;
+                    webrtc_tap_note_skip(s->tap);
+                } else {
+                    TracyCZoneN(zTap, "webrtc_tap", 1);
+                    if (wait_for_render_fd(s, cap_fence, 8))
+                        webrtc_tap_capture(s->tap, anb, s->buffer_turns,
+                                           completion_ns);
+                    else {
+                        s->tap_fence_timeout++;
+                        webrtc_tap_note_skip(s->tap);
+                    }
+                    TracyCZoneEnd(zTap);
+                    close(cap_fence);
+                }
             }
         }
 

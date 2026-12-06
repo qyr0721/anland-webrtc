@@ -104,6 +104,12 @@ struct webrtc_tap {
     uint64_t captured;
     uint64_t skipped;
     uint64_t errors;
+    /* Why frames were dropped, one counter per branch. A single "skipped" total
+     * cannot tell "the producer never gave us a fence" apart from "we never got
+     * a Surface to draw into", and those have opposite fixes. */
+    uint64_t skip_no_window;
+    uint64_t skip_format;
+    uint64_t skip_fence;
     /* Pacing gate: the render loop's rate is the panel's, not the stream's. */
     uint32_t max_fps;
     uint64_t last_present_ns;
@@ -433,6 +439,23 @@ static uint64_t tap_now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+/* One diagnostic line per 120 dropped frames: which branch is eating them, and
+ * what the tap actually holds right now. Called with the lock held. */
+static void log_skip_reasons_locked(struct webrtc_tap *tap)
+{
+    if (tap->skipped == 0 || tap->skipped % 120 != 0)
+        return;
+    LOGI("skips=%llu no_window=%llu format=%llu import=%llu fence=%llu "
+         "window=%d surface=%d egl_ready=%d enabled=%d",
+         (unsigned long long)tap->skipped,
+         (unsigned long long)tap->skip_no_window,
+         (unsigned long long)tap->skip_format,
+         (unsigned long long)tap->errors,
+         (unsigned long long)tap->skip_fence,
+         tap->window != NULL, tap->surface != EGL_NO_SURFACE,
+         (int)tap->egl_ready, (int)tap->enabled);
+}
+
 int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffer,
                        int rotation_turns, uint64_t timestamp_ns)
 {
@@ -460,8 +483,10 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
     if ((int)buffer->format != TAP_FORMAT_RGBA_8888 &&
         (int)buffer->format != TAP_FORMAT_RGBX_8888) {
         tap->skipped++;
+        tap->skip_format++;
         bool warn = !tap->format_warned;
         tap->format_warned = true;
+        log_skip_reasons_locked(tap);
         pthread_mutex_unlock(&tap->lock);
         if (warn)
             LOGW("buffer format %d is not 8-bit RGBA; streaming it would need a tone map",
@@ -471,6 +496,8 @@ int webrtc_tap_capture(struct webrtc_tap *tap, struct ANativeWindowBuffer *buffe
 
     if (!ensure_surface(tap)) {
         tap->skipped++;
+        tap->skip_no_window++;
+        log_skip_reasons_locked(tap);
         pthread_mutex_unlock(&tap->lock);
         return 1;
     }
@@ -553,6 +580,8 @@ void webrtc_tap_note_skip(struct webrtc_tap *tap)
         return;
     pthread_mutex_lock(&tap->lock);
     tap->skipped++;
+    tap->skip_fence++;
+    log_skip_reasons_locked(tap);
     pthread_mutex_unlock(&tap->lock);
 }
 
